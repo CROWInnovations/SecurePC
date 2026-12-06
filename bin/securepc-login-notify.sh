@@ -28,6 +28,9 @@ KERN_BLOCK_LOG="/var/log/securepc/iptables-blocked.log"
 UNREAD_NON_US_LOG="/var/log/securepc/unread-non-us.log"
 OUTBOUND_LOG="/var/log/securepc/outbound-internet.log"
 OUTBOUND_SUMMARY="/var/log/securepc/outbound-summary.txt"
+PRIVATE_LOG="/var/log/securepc/private-lan.log"
+PRIVATE_SUMMARY="/var/log/securepc/private-lan-summary.txt"
+ALL_CONN_LOG="/var/log/securepc/connections.log"
 
 if [ -n "${NO_COLOR:-}" ]; then
     RED=""
@@ -62,6 +65,18 @@ TOTAL_BLK_COUNT="$(count_lines "${BLOCKED_LOG}")"
 KERN_COUNT="$(count_lines "${KERN_BLOCK_LOG}")"
 UNREAD_NON_US_TOTAL="$(count_lines "${UNREAD_NON_US_LOG}")"
 OUTBOUND_COUNT="$(count_lines "${OUTBOUND_LOG}")"
+PRIVATE_COUNT="$(count_lines "${PRIVATE_LOG}")"
+ALL_CONN_COUNT="$(count_lines "${ALL_CONN_LOG}")"
+PUB_SSH_BLK_COUNT="0"
+if [ -r "${BLOCKED_LOG}" ] && [ -s "${BLOCKED_LOG}" ]; then
+    PUB_SSH_BLK_COUNT="$(grep -c '\[BLOCKED:PUBLIC-SSH\]' "${BLOCKED_LOG}" 2>/dev/null || true)"
+    [ -n "${PUB_SSH_BLK_COUNT}" ] || PUB_SSH_BLK_COUNT="0"
+fi
+UNREAD_SSH_COUNT="0"
+if [ -r "${UNREAD_LOG}" ] && [ -s "${UNREAD_LOG}" ]; then
+    UNREAD_SSH_COUNT="$(grep -c '\[BLOCKED:PUBLIC-SSH\]' "${UNREAD_LOG}" 2>/dev/null || true)"
+    [ -n "${UNREAD_SSH_COUNT}" ] || UNREAD_SSH_COUNT="0"
+fi
 
 # Compute newly unseen Non-US events for this user via user-owned ~/.cache cursor
 NEW_NON_US_START=1
@@ -103,13 +118,13 @@ if command -v print_securepc_banner >/dev/null 2>&1; then
 fi
 
 # ------------------------------------------------------------------------------
-# SECTION 1: CRITICAL BLOCKED TRAFFIC ALERTS (CHINA / RUSSIA / IRAN / MIDDLE EAST)
+# SECTION 1: CRITICAL BLOCKED TRAFFIC ALERTS (PUBLIC SSH / CHINA / RUSSIA / IRAN / MIDDLE EAST)
 # ------------------------------------------------------------------------------
 if [ "${UNREAD_COUNT}" -gt 0 ] && [ -r "${UNREAD_LOG}" ]; then
     printf -- "${RED}===================================================================================================================================================${RESET}\n"
-    printf -- "${RED}  [!] SECUREPC CRITICAL FIREWALL ALERT — BLOCKED THREAT TRAFFIC DETECTED (China / Russia / Iran / Middle East / DoH Bypass)${RESET}\n"
-    printf -- "${YELLOW}  Blocked Regions:${RESET} China (${BOLD}*.cn, Beijing, aliyuncs${RESET}), Russia (${BOLD}*.ru, *.su, .рф${RESET}), Iran (${BOLD}*.ir${RESET}) & Middle East (${BOLD}16 Countries${RESET})\n"
-    printf -- "${YELLOW}  Unread Alerts:${RESET} ${RED}${BOLD}%s${RESET}  |  ${YELLOW}Total Attributed Blocks:${RESET} ${BOLD}%s${RESET}  |  ${YELLOW}Kernel Log Drops:${RESET} ${BOLD}%s${RESET}\n" "${UNREAD_COUNT}" "${TOTAL_BLK_COUNT}" "${KERN_COUNT}"
+    printf -- "${RED}  [!] SECUREPC CRITICAL FIREWALL ALERT — BLOCKED TRAFFIC / PUBLIC SSH ATTEMPT DETECTED${RESET}\n"
+    printf -- "${YELLOW}  Enforced Policies:${RESET} Public SSH Block (${BOLD}TCP/22 & SSH Protocol DPI${RESET}), China, Russia, Iran, Middle East & DoH Bypass\n"
+    printf -- "${YELLOW}  Unread Alerts:${RESET} ${RED}${BOLD}%s${RESET} (Public SSH Attempts: ${RED}${BOLD}%s${RESET} unread / ${BOLD}%s${RESET} total)  |  ${YELLOW}Total Attributed Blocks:${RESET} ${BOLD}%s${RESET}\n" "${UNREAD_COUNT}" "${UNREAD_SSH_COUNT}" "${PUB_SSH_BLK_COUNT}" "${TOTAL_BLK_COUNT}"
     printf -- "${RED}---------------------------------------------------------------------------------------------------------------------------------------------------${RESET}\n"
     tail -n 10 "${UNREAD_LOG}" | sed 's/^/  /'
     printf -- "${RED}---------------------------------------------------------------------------------------------------------------------------------------------------${RESET}\n"
@@ -146,6 +161,17 @@ else
 fi
 
 printf -- "${BLUE}---------------------------------------------------------------------------------------------------------------------------------------------------${RESET}\n"
-printf -- "  ${GREEN}Logs:${RESET}     /var/log/securepc/outbound-internet.log  |  /var/log/securepc/blocked-alerts.log\n"
-printf -- "  ${GREEN}Commands:${RESET} '${BOLD}securepc status${RESET}' | '${BOLD}securepc doctor${RESET}' | '${BOLD}securepc lookup <TARGET>${RESET}' | '${BOLD}securepc cert <IP>${RESET}'\n"
+printf -- "${CYAN}  [*] %s PRIVATE / LAN ACCESSES & CONNECTIONS (Inbound & Outbound RFC1918 / Local Network)${RESET}\n" "${HOST_UPPER}"
+printf -- "  ${YELLOW}Logged Private/LAN Events:${RESET} ${BOLD}%s${RESET}  |  ${YELLOW}All Tracked Connections (Public + Private):${RESET} ${BOLD}%s${RESET}  |  ${YELLOW}Blocked Public SSH:${RESET} ${BOLD}%s${RESET}\n" "${PRIVATE_COUNT}" "${ALL_CONN_COUNT}" "${PUB_SSH_BLK_COUNT}"
+printf -- "${BLUE}---------------------------------------------------------------------------------------------------------------------------------------------------${RESET}\n"
+
+if [ -r "${PRIVATE_SUMMARY}" ] && [ -s "${PRIVATE_SUMMARY}" ]; then
+    head -n 12 "${PRIVATE_SUMMARY}" | sed 's/^/  /'
+else
+    printf -- "  No non-loopback Private/LAN connections recorded yet in current summary window.\n"
+fi
+
+printf -- "${BLUE}---------------------------------------------------------------------------------------------------------------------------------------------------${RESET}\n"
+printf -- "  ${GREEN}Logs:${RESET}     /var/log/securepc/outbound-internet.log  |  /var/log/securepc/private-lan.log  |  /var/log/securepc/blocked-alerts.log\n"
+printf -- "  ${GREEN}Commands:${RESET} '${BOLD}securepc status${RESET}' | '${BOLD}securepc lan${RESET}' | '${BOLD}securepc blocked${RESET}' | '${BOLD}securepc lookup <TARGET>${RESET}' | '${BOLD}securepc cert <IP>${RESET}'\n"
 printf -- "${BLUE}===================================================================================================================================================${RESET}\n\n"

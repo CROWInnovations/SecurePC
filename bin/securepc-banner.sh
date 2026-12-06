@@ -23,9 +23,14 @@ print_securepc_banner() {
         SPC_RST='\033[0m'
     fi
 
+    _spc_ver="${SECUREPC_VERSION:-1.1.0}"
+    _spc_hdr="SecurePC v${_spc_ver}"
+    _spc_pad_l=$(( (96 - ${#_spc_hdr}) / 2 ))
+    _spc_pad_r=$(( 96 - ${#_spc_hdr} - _spc_pad_l ))
+
     printf "${SPC_BDR}╔════════════════════════════════════════════════════════════════════════════════════════════════╗${SPC_RST}\n"
     printf "${SPC_BDR}║${SPC_RST}%96s${SPC_BDR}║${SPC_RST}\n" ""
-    printf "${SPC_BDR}║${SPC_RST}%44s${SPC_TTL}SecurePC${SPC_RST}%44s${SPC_BDR}║${SPC_RST}\n" "" ""
+    printf "${SPC_BDR}║${SPC_RST}%${_spc_pad_l}s${SPC_TTL}%s${SPC_RST}%${_spc_pad_r}s${SPC_BDR}║${SPC_RST}\n" "" "${_spc_hdr}" ""
     printf "${SPC_BDR}║${SPC_RST}%96s${SPC_BDR}║${SPC_RST}\n" ""
     printf "${SPC_BDR}║${SPC_RST}   ${SPC_LBL}Author:${SPC_RST}   ${SPC_VAL}CROW Innovations${SPC_RST}%67s${SPC_BDR}║${SPC_RST}\n" ""
     printf "${SPC_BDR}║${SPC_RST}   ${SPC_LBL}Website:${SPC_RST}  ${SPC_LNK}https://crowinnovations.com${SPC_RST}%56s${SPC_BDR}║${SPC_RST}\n" ""

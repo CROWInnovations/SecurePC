@@ -12,7 +12,8 @@
 #   securepc non-us [N]                - Show Non-US traffic summary & unread login flags
 #   securepc cert <IP> [PORT] [SNI]    - Inspect TLS certificate & GeoIP country of any IP via OpenSSL
 #   securepc outbound [N]              - Show outbound internet connections
-#   securepc blocked [N]               - Show blocked connection attempts (CN, RU, IR, ME, DoH)
+#   securepc lan [N]                   - Show Private / LAN inbound & outbound connections
+#   securepc blocked [N]               - Show blocked connection attempts (Public SSH, CN, RU, IR, ME, DoH)
 #   securepc connections [N]           - Show recent tracked network connections across all protocols
 #   securepc allow <IP_OR_CIDR>        - Add IP/CIDR to /etc/securepc/allowlist-ips.txt & reload
 #   securepc block <IP_OR_DOMAIN>      - Add IP/CIDR or domain to /etc/securepc/blocklist-* & reload
@@ -20,6 +21,7 @@
 #   securepc ack                       - Clear unread critical alerts & Non-US queues (requires sudo)
 #   securepc update-lists              - Refresh Worldwide RIR GeoIP & ASN blocklists & hot-reload
 #   securepc reload [--backend X]      - Atomically reload firewall profile & daemon config
+#   securepc version | --version       - Print SecurePC release version
 #   securepc uninstall [OPTIONS]       - Cleanly uninstall SecurePC services, rules, policies & hooks
 # ==============================================================================
 set -eu
@@ -52,7 +54,7 @@ VAR_LOG_DIR="${SECUREPC_VAR_LOG}"
 cmd="${1:-status}"
 
 case "${cmd}" in
-    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|block|update-lists|-h|--help|help)
+    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|block|update-lists|version|-v|--version|-V|-h|--help|help)
         ;;
     *)
         if command -v print_securepc_banner >/dev/null 2>&1; then
@@ -74,8 +76,8 @@ case "${cmd}" in
     status)
         ACTIVE_BE="$(securepc_get_active_backend)"
         echo "=== [1] SecurePC Services & Active Firewall Engine ==="
-        echo "  - Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
-        echo "  - Outbound Action:    ${OUTBOUND_BLOCK_ACTION}  |  DoH/DoT Anti-Bypass: $( [ "${BLOCK_DOH_DOT}" = "1" ] && echo "ENABLED" || echo "disabled" )"
+        echo "  - Version:            v${SECUREPC_VERSION:-1.1.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        echo "  - Outbound Action:    ${OUTBOUND_BLOCK_ACTION}  |  Public SSH Block: $( [ "${BLOCK_PUBLIC_SSH:-1}" = "1" ] && echo "ENABLED" || echo "disabled" )  |  DoH/DoT Anti-Bypass: $( [ "${BLOCK_DOH_DOT}" = "1" ] && echo "ENABLED" || echo "disabled" )"
         if command -v systemctl >/dev/null 2>&1; then
             echo "  - Firewall Unit:      $(systemctl is-active securepc-firewall.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-firewall.service 2>/dev/null || echo disabled))"
             echo "  - Monitor Daemon:     $(systemctl is-active securepc-monitor.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-monitor.service 2>/dev/null || echo disabled))"
@@ -305,11 +307,25 @@ case "${cmd}" in
         ;;
 
     blocked)
-        echo "=== Blocked Connection Attempts (China / Russia / Iran / Middle East / DoH Bypass) ==="
+        echo "=== Blocked Connection Attempts (Public SSH / China / Russia / Iran / Middle East / DoH Bypass) ==="
         if [ -r "${VAR_LOG_DIR}/blocked-alerts.log" ] && [ -s "${VAR_LOG_DIR}/blocked-alerts.log" ]; then
             tail -n "${2:-60}" "${VAR_LOG_DIR}/blocked-alerts.log"
         else
             echo "No blocked connection attempts recorded yet."
+        fi
+        ;;
+
+    lan|private)
+        echo "=== Private / LAN Access & Connection Summary Table ==="
+        if [ -r "${VAR_LOG_DIR}/private-lan-summary.txt" ] && [ -s "${VAR_LOG_DIR}/private-lan-summary.txt" ]; then
+            cat "${VAR_LOG_DIR}/private-lan-summary.txt"
+        fi
+        echo ""
+        echo "=== Recent Private / LAN Log Entries ==="
+        if [ -r "${VAR_LOG_DIR}/private-lan.log" ] && [ -s "${VAR_LOG_DIR}/private-lan.log" ]; then
+            tail -n "${2:-40}" "${VAR_LOG_DIR}/private-lan.log"
+        else
+            echo "No Private/LAN connections logged yet."
         fi
         ;;
 
@@ -353,6 +369,14 @@ case "${cmd}" in
         fi
         if command -v systemctl >/dev/null 2>&1; then
             run_root systemctl restart securepc-monitor.service
+            _w=0
+            while [ "${_w}" -lt 30 ]; do
+                if run_root awk '{if ($1 == "'"${NFQUEUE_NUM}"'") found=1} END {exit !found}' /proc/net/netfilter/nfnetlink_queue 2>/dev/null; then
+                    break
+                fi
+                sleep 0.2
+                _w=$((_w + 1))
+            done
         fi
         ;;
 
@@ -363,6 +387,11 @@ case "${cmd}" in
         else
             exec "${BASE_DIR}/uninstall.sh" "$@"
         fi
+        ;;
+
+    version|-v|--version|-V)
+        echo "SecurePC v${SECUREPC_VERSION:-1.1.0}"
+        exit 0
         ;;
 
     -h|--help|help)
@@ -380,21 +409,23 @@ Commands:
   lookup <TARGET>           Attribute traffic by domain, IP, program, or PID
   cert <IP> [PORT] [SNI]    Inspect RIR GeoIP & OpenSSL X.509 certificate for an IP
   outbound [N]              Show recent outbound internet connections
+  lan [N]                   Show recent Private / LAN inbound & outbound connections
   non-us [N]                Show Non-US traffic summary & unread login flags
-  blocked [N]               Show blocked connection attempts (CN, RU, IR, ME, DoH)
+  blocked [N]               Show blocked connection attempts (Public SSH, CN, RU, IR, ME, DoH)
   connections [N]           Show recent tracked network connections across all protocols
   allow <IP_OR_CIDR>        Add IP/CIDR to /etc/securepc/allowlist-ips.txt & reload
   block <IP_OR_DOMAIN>      Add IP/CIDR or domain to /etc/securepc/blocklist-* & reload
   ack                       Clear unread critical alerts & Non-US queues (requires sudo)
   update-lists              Refresh Worldwide RIR GeoIP & ASN blocklists & hot-reload
   reload [--backend X]      Atomically reload firewall profile & daemon config
+  version | --version       Show SecurePC version
   uninstall [OPTIONS]       Cleanly uninstall SecurePC services, rules, policies & hooks
 EOF
         exit 0
         ;;
 
     *)
-        echo "Usage: ${CLI_NAME} {status|doctor|lookup <TARGET>|non-us [N]|cert <IP> [PORT] [SNI]|outbound [N]|blocked [N]|connections [N]|allow <CIDR>|block <TARGET>|banner|login-banner|ack|update-lists|reload|uninstall}" >&2
+        echo "Usage: ${CLI_NAME} {status|doctor|lookup <TARGET>|non-us [N]|cert <IP> [PORT] [SNI]|outbound [N]|lan [N]|blocked [N]|connections [N]|allow <CIDR>|block <TARGET>|banner|login-banner|ack|update-lists|reload|version|uninstall}" >&2
         exit 1
         ;;
 esac

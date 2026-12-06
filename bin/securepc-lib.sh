@@ -12,6 +12,7 @@
 PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
 export PATH
 
+SECUREPC_VERSION="1.1.0"
 SECUREPC_INSTALL_ROOT="/usr/local/lib/securepc"
 SECUREPC_CONF_DIR="/etc/securepc"
 SECUREPC_VAR_LIB="/var/lib/securepc"
@@ -22,6 +23,7 @@ FIREWALL_BACKEND="auto"
 OUTBOUND_BLOCK_ACTION="reject"
 ENABLE_IPV6="1"
 BLOCK_DOH_DOT="1"
+BLOCK_PUBLIC_SSH="1"
 ENFORCE_BROWSER_POLICIES="1"
 ENABLE_NFQUEUE_DPI="1"
 NFQUEUE_NUM="5353"
@@ -49,6 +51,12 @@ securepc_resolve_paths() {
         SECUREPC_RULES_DIR="${SECUREPC_VAR_LIB}/rules"
     fi
     SECUREPC_ACTIVE_BACKEND_FILE="${SECUREPC_VAR_LIB}/active-backend"
+    for _vf in "${SECUREPC_INSTALL_ROOT}/VERSION" "${SECUREPC_BIN_DIR}/../VERSION"; do
+        if [ -r "${_vf}" ]; then
+            _v="$(head -n 1 "${_vf}" 2>/dev/null | tr -d '[:space:]')"
+            [ -n "${_v}" ] && SECUREPC_VERSION="${_v}" && break
+        fi
+    done
 }
 
 securepc_load_conf() {
@@ -77,6 +85,7 @@ securepc_load_conf() {
             OUTBOUND_BLOCK_ACTION)     OUTBOUND_BLOCK_ACTION="${_val}" ;;
             ENABLE_IPV6)               ENABLE_IPV6="${_val}" ;;
             BLOCK_DOH_DOT)             BLOCK_DOH_DOT="${_val}" ;;
+            BLOCK_PUBLIC_SSH)          BLOCK_PUBLIC_SSH="${_val}" ;;
             ENFORCE_BROWSER_POLICIES)  ENFORCE_BROWSER_POLICIES="${_val}" ;;
             ENABLE_NFQUEUE_DPI)        ENABLE_NFQUEUE_DPI="${_val}" ;;
             NFQUEUE_NUM)               NFQUEUE_NUM="${_val}" ;;

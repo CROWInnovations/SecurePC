@@ -1,19 +1,21 @@
 # SecurePC — Associated IPs, CIDR Ranges & Domain Inventory
 
-This document catalogs the IP addresses, CIDR blocks, Autonomous System Numbers (ASNs), and domain signatures blocked by the `SecurePC` custom `iptables` chain profile.
+This document catalogs the IP addresses, CIDR blocks, Autonomous System Numbers (ASNs), domain signatures, and protocol policies enforced by `SecurePC` (`nftables` `table inet securepc` and `iptables`/`ip6tables` `SECUREPC_*` chains).
 
 ## Summary Statistics
 
-| Category | Custom Chain | `ipset` Table (v4 / v6) | Explicit `iptables` CIDRs | Total IPv4 CIDRs | Total IPv6 CIDRs |
+| Category | `nftables` / `iptables` Chain | Set / Table (v4 / v6) | Explicit `iptables` CIDRs | Total IPv4 CIDRs | Total IPv6 CIDRs |
 | :--- | :--- | :--- | ---: | ---: | ---: |
-| **Beijing Networks & Cloud (`cn-beijing`)** | `SECUREPC_BEIJING` | `securepc_beijing` | 443 | 443 | — |
-| **`aliyuncs.com` / Alibaba Cloud** | `SECUREPC_ALIYUNCS` | `securepc_aliyuncs` | 114 | 114 | — |
-| **China (`CN`, `.cn`, `.中国`)** | `SECUREPC_CN` / `SECUREPC_DOMAINS` | `securepc_cn_all` / `securepc6_cn_all` | 85 | 5,377 | 2,036 |
-| **Russia (`RU`, `.ru`, `.su`, `.рф`)** | `SECUREPC_RU` / `SECUREPC_DOMAINS` | `securepc_ru_all` / `securepc6_ru_all` | 136 | 8,690 | 2,167 |
-| **Iran (`IR`, `.ir`, `.ایران`)** | `SECUREPC_IR` / `SECUREPC_DOMAINS` | `securepc_ir_all` / `securepc6_ir_all` | 54 | 1,652 | 574 |
-| **Middle East (`AE,BH,CY,EG,IL,IQ,JO,KW,LB,OM,PS,QA,SA,SY,TR,YE`)** | `SECUREPC_ME` / `SECUREPC_DOMAINS` | `securepc_me_all` / `securepc6_me_all` | — | 6,152 | 2,411 |
-| **Dynamic TLS Cert / SNI Blocklist** | `dyn_blk_v4` / `dyn_blk_v6` | `securepc_dyn_blk` / `securepc6_dyn_blk` (1h TTL) | — | Dynamic | Dynamic |
-| **Protected RFC1918 LAN & Custom Allowlist** | `lan_v4` / `custom_allow_v4` | `/etc/securepc/allowlist-ips.txt` | — | Configurable | Configurable |
+| **Beijing Networks & Cloud (`cn-beijing`)** | `blk_beijing` / `SECUREPC_BEIJING` | `beijing_v4` / `securepc_beijing` | 443 | 443 | — |
+| **`aliyuncs.com` / Alibaba Cloud** | `blk_aliyuncs` / `SECUREPC_ALIYUNCS` | `aliyuncs_v4` / `securepc_aliyuncs` | 114 | 114 | — |
+| **China (`CN`, `.cn`, `.中国`)** | `blk_cn` / `SECUREPC_CN` | `cn_v4`, `cn_v6` / `securepc_cn_all` | 85 | 5,377 | 2,036 |
+| **Russia (`RU`, `.ru`, `.su`, `.рф`)** | `blk_ru` / `SECUREPC_RU` | `ru_v4`, `ru_v6` / `securepc_ru_all` | 136 | 8,690 | 2,167 |
+| **Iran (`IR`, `.ir`, `.ایران`)** | `blk_ir` / `SECUREPC_IR` | `ir_v4`, `ir_v6` / `securepc_ir_all` | 54 | 1,652 | 574 |
+| **Middle East (`AE,BH,CY,EG,IL,IQ,JO,KW,LB,OM,PS,QA,SA,SY,TR,YE`)** | `blk_me` / `SECUREPC_ME` | `me_v4`, `me_v6` / `securepc_me_all` | — | 6,152 | 2,411 |
+| **Outbound Public Internet SSH (`BLOCK_PUBLIC_SSH`)** | `blk_pub_ssh` / `SECUREPC_PUB_SSH` + `NFQUEUE` DPI | Non-LAN / Non-Allowlist (`TCP/22` + `SSH-` banner) | — | All Public | All Public |
+| **Encrypted DNS Anti-Bypass (`BLOCK_DOH_DOT`)** | `blk_doh` / `SECUREPC_DOH` | `doh_v4`, `doh_v6` (`TCP/UDP 853` & `443`) | — | Built-in DoH | Built-in DoH |
+| **Dynamic TLS Cert / SNI Blocklist** | `blk_dyn` / `SECUREPC_DYN` | `dyn_blk_v4`, `dyn_blk_v6` (1h TTL) | — | Dynamic | Dynamic |
+| **Protected RFC1918 LAN & Custom Allowlist** | `lan_v4`, `lan_v6` / `custom_allow_*` | `/etc/securepc/allowlist-ips.txt` | — | Configurable | Configurable |
 | **Worldwide RIR GeoIP Lookup Database** | `securepc-monitor.service` | `lists/world-geoip-v4.tsv` / `v6.tsv` | — | 263,868 | 70,950 |
 
 ---

@@ -32,6 +32,7 @@ VAR_LOG_DIR="/var/log/securepc"
 
 BACKEND_OPT=""
 BROWSER_POL_OPT=""
+PUBLIC_SSH_OPT=""
 
 usage() {
     cat <<'EOF'
@@ -40,6 +41,7 @@ Usage: sudo ./install.sh [OPTIONS]
 Options:
   --backend <auto|nftables|iptables|solaris_ipf>  Select firewall engine (default: auto)
   --no-browser-policy                             Skip Firefox/Chromium DoH & ECH lock policies
+  --no-public-ssh-block                           Allow outbound public Internet SSH (sets BLOCK_PUBLIC_SSH=0)
   -h, --help                                      Show this help message
 EOF
 }
@@ -55,6 +57,9 @@ while [ "$#" -gt 0 ]; do
             ;;
         --no-browser-policy)
             BROWSER_POL_OPT="0"
+            ;;
+        --no-public-ssh-block)
+            PUBLIC_SSH_OPT="0"
             ;;
         -h|--help)
             if [ -f "${SRC_BIN_DIR}/securepc-banner.sh" ]; then
@@ -79,7 +84,8 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "Elevating to root via sudo..."
     exec sudo "$0" \
         ${BACKEND_OPT:+--backend "${BACKEND_OPT}"} \
-        $( [ "${BROWSER_POL_OPT}" = "0" ] && echo "--no-browser-policy" || true )
+        $( [ "${BROWSER_POL_OPT}" = "0" ] && echo "--no-browser-policy" || true ) \
+        $( [ "${PUBLIC_SSH_OPT}" = "0" ] && echo "--no-public-ssh-block" || true )
 fi
 
 if [ -f "${SRC_BIN_DIR}/securepc-banner.sh" ]; then
@@ -200,6 +206,9 @@ for f in \
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
 install -o root -g root -m 0755 "${SCRIPT_DIR}/uninstall.sh" "${INSTALL_ROOT}/uninstall.sh"
+if [ -f "${SCRIPT_DIR}/VERSION" ]; then
+    install -o root -g root -m 0644 "${SCRIPT_DIR}/VERSION" "${INSTALL_ROOT}/VERSION"
+fi
 rm -f "${DEST_BIN_DIR}/securepc-ctl" /usr/local/bin/securepc-ctl 2>/dev/null || true
 
 # Remove any legacy Python-packaged securepc entry-point wrappers (e.g. 'from securepc.cli import main')
@@ -237,11 +246,25 @@ for cf in securepc.conf allowlist-ips.txt blocklist-ips.txt blocklist-domains.tx
     fi
 done
 
+# Non-destructively backfill newly introduced v1.1.0+ settings into existing securepc.conf on upgrades
+if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*BLOCK_PUBLIC_SSH=' "${CONF_DIR}/securepc.conf" 2>/dev/null; then
+    cat <<'EOF' >> "${CONF_DIR}/securepc.conf"
+
+# Default-block all outbound SSH connections (TCP port 22 and SSH protocol
+# handshakes on non-standard ports) to Public Internet IPs & domains while
+# permitting Private RFC1918 LAN SSH (and any explicit /etc/securepc/allowlist-ips.txt).
+BLOCK_PUBLIC_SSH="1"
+EOF
+fi
+
 if [ -n "${BACKEND_OPT}" ]; then
     sed -i "s/^FIREWALL_BACKEND=.*/FIREWALL_BACKEND=\"${BACKEND_OPT}\"/" "${CONF_DIR}/securepc.conf"
 fi
 if [ "${BROWSER_POL_OPT}" = "0" ]; then
     sed -i 's/^ENFORCE_BROWSER_POLICIES=.*/ENFORCE_BROWSER_POLICIES="0"/' "${CONF_DIR}/securepc.conf"
+fi
+if [ "${PUBLIC_SSH_OPT}" = "0" ]; then
+    sed -i 's/^BLOCK_PUBLIC_SSH=.*/BLOCK_PUBLIC_SSH="0"/' "${CONF_DIR}/securepc.conf"
 fi
 
 # Clean up any legacy root-owned artifacts inside the user's git workspace
@@ -280,6 +303,7 @@ install -d -o root -g "${LOG_GROUP}" -m 0750 "${VAR_LOG_DIR}"
 for lf in \
     connections.log connections.jsonl \
     outbound-internet.log outbound-internet.jsonl outbound-summary.txt \
+    private-lan.log private-lan.jsonl private-lan-summary.txt \
     non-us-traffic.log non-us-traffic.jsonl non-us-summary.txt unread-non-us.log \
     blocked-alerts.log unread-alerts.log \
     iptables-blocked.log iptables-outbound.log; do
@@ -361,7 +385,7 @@ if [ -n "${TARGET_USER}" ]; then
 [Desktop Entry]
 Type=Application
 Name=SecurePC Firewall Login Alert
-Comment=Notifies user of blocked traffic (CN, RU, IR, Middle East) and flagged Non-US destinations
+Comment=Notifies user of blocked traffic (Public SSH, CN, RU, IR, Middle East, DoH) and flagged Non-US destinations
 Exec=${DEST_BIN_DIR}/securepc-gui-notify.sh
 Terminal=false
 Hidden=false

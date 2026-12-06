@@ -32,6 +32,17 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAR_LIB_DIR = "/var/lib/securepc"
 LOG_DIR_VAR = "/var/log/securepc"
+SECUREPC_VERSION = "1.1.0"
+for _vf in ("/usr/local/lib/securepc/VERSION", os.path.join(BASE_DIR, "VERSION")):
+    if os.path.isfile(_vf):
+        try:
+            with open(_vf, "r", encoding="utf-8") as _f:
+                _v = _f.readline().strip()
+                if _v:
+                    SECUREPC_VERSION = _v
+                    break
+        except Exception:
+            pass
 LISTS_DIR = (
     os.path.join(VAR_LIB_DIR, "lists")
     if os.path.isdir(os.path.join(VAR_LIB_DIR, "lists"))
@@ -49,9 +60,13 @@ def print_securepc_intro_banner() -> None:
     c_link = "" if no_color else "\033[1;36m"
     c_rst = "" if no_color else "\033[0m"
 
+    hdr = f"SecurePC v{SECUREPC_VERSION}"
+    pad_l = (96 - len(hdr)) // 2
+    pad_r = 96 - len(hdr) - pad_l
+
     print(f"{c_border}╔{'═' * 96}╗{c_rst}")
     print(f"{c_border}║{c_rst}{'':96s}{c_border}║{c_rst}")
-    print(f"{c_border}║{c_rst}{'':44s}{c_title}SecurePC{c_rst}{'':44s}{c_border}║{c_rst}")
+    print(f"{c_border}║{c_rst}{'':{pad_l}s}{c_title}{hdr}{c_rst}{'':{pad_r}s}{c_border}║{c_rst}")
     print(f"{c_border}║{c_rst}{'':96s}{c_border}║{c_rst}")
     print(f"{c_border}║{c_rst}   {c_label}Author:{c_rst}   {c_val}CROW Innovations{c_rst}{'':67s}{c_border}║{c_rst}")
     print(f"{c_border}║{c_rst}   {c_label}Website:{c_rst}  {c_link}https://crowinnovations.com{c_rst}{'':56s}{c_border}║{c_rst}")

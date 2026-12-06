@@ -20,7 +20,7 @@ if [ -r "${UNREAD_LOG}" ] && [ -s "${UNREAD_LOG}" ]; then
     LATEST="$(tail -n 3 "${UNREAD_LOG}" 2>/dev/null)"
     notify-send -u critical -i security-high \
         "SecurePC — ${COUNT} Blocked Threat Attempt(s)" \
-        "${META_HDR}\n\nBlocked traffic to CN / RU / IR / Middle East (run 'sudo securepc ack' to clear):\n${LATEST}" 2>/dev/null || true
+        "${META_HDR}\n\nBlocked traffic (Public SSH / CN / RU / IR / Middle East / DoH — run 'sudo securepc ack' to clear):\n${LATEST}" 2>/dev/null || true
 fi
 
 if [ -r "${UNREAD_NON_US_LOG}" ] && [ -s "${UNREAD_NON_US_LOG}" ]; then

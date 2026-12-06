@@ -98,6 +98,9 @@ CONN_JSONL_VAR = os.path.join(LOG_DIR_VAR, "connections.jsonl")
 OUTBOUND_LOG_VAR = os.path.join(LOG_DIR_VAR, "outbound-internet.log")
 OUTBOUND_JSONL_VAR = os.path.join(LOG_DIR_VAR, "outbound-internet.jsonl")
 OUTBOUND_SUMMARY_VAR = os.path.join(LOG_DIR_VAR, "outbound-summary.txt")
+PRIVATE_LOG_VAR = os.path.join(LOG_DIR_VAR, "private-lan.log")
+PRIVATE_JSONL_VAR = os.path.join(LOG_DIR_VAR, "private-lan.jsonl")
+PRIVATE_SUMMARY_VAR = os.path.join(LOG_DIR_VAR, "private-lan-summary.txt")
 NON_US_LOG_VAR = os.path.join(LOG_DIR_VAR, "non-us-traffic.log")
 NON_US_JSONL_VAR = os.path.join(LOG_DIR_VAR, "non-us-traffic.jsonl")
 NON_US_SUMMARY_VAR = os.path.join(LOG_DIR_VAR, "non-us-summary.txt")
@@ -125,9 +128,11 @@ daemon_cfg = {
     "ENABLE_NFQUEUE_DPI": True,
     "NFQUEUE_NUM": 5353,
     "BLOCK_DOH_DOT": True,
+    "BLOCK_PUBLIC_SSH": True,
     "ENABLE_OPENSSL_PROBES": True,
 }
 custom_blocked_domains: set[str] = set()
+custom_allowed_nets: list = []
 
 # Worldwide GeoIP + OpenSSL Certificate Inspector singletons
 geo_db = GeoIPDatabase(lists_dir=LISTS_DIR)
@@ -143,11 +148,13 @@ proc_correlation_cache = BoundedDict(maxsize=4096)
 recent_pid_cache = deque(maxlen=1500)
 seen_connections = BoundedDict(maxsize=4096)
 seen_outbound = BoundedDict(maxsize=4096)
+seen_private_lan = BoundedDict(maxsize=4096)
 seen_non_us = BoundedDict(maxsize=4096)
 seen_unread_non_us = BoundedDict(maxsize=2048)
 
 # Summary tables (ordered by recency)
 outbound_summary_records = OrderedDict()
+private_summary_records = OrderedDict()
 non_us_summary_records = OrderedDict()
 
 # Passive & NFQUEUE wire-captured DNS & TLS SNI hints
@@ -195,8 +202,25 @@ def load_daemon_policy_config():
                         new_cfg["NFQUEUE_NUM"] = int(v)
                     elif k == "BLOCK_DOH_DOT":
                         new_cfg["BLOCK_DOH_DOT"] = v == "1"
+                    elif k == "BLOCK_PUBLIC_SSH":
+                        new_cfg["BLOCK_PUBLIC_SSH"] = v == "1"
                     elif k == "ENABLE_OPENSSL_PROBES":
                         new_cfg["ENABLE_OPENSSL_PROBES"] = v == "1"
+        except Exception:
+            pass
+
+    allow_nets = []
+    allow_file = os.path.join(CONF_DIR, "allowlist-ips.txt")
+    if os.path.isfile(allow_file):
+        try:
+            with open(allow_file, "r", encoding="utf-8", errors="replace") as af:
+                for raw in af:
+                    tok = raw.split("#", 1)[0].strip()
+                    if tok:
+                        try:
+                            allow_nets.append(ipaddress.ip_network(tok.split()[0], strict=False))
+                        except ValueError:
+                            pass
         except Exception:
             pass
 
@@ -222,6 +246,32 @@ def load_daemon_policy_config():
         daemon_cfg.update(new_cfg)
         custom_blocked_domains.clear()
         custom_blocked_domains.update(doms)
+        custom_allowed_nets.clear()
+        custom_allowed_nets.extend(allow_nets)
+
+
+def is_custom_allowed_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    with policy_lock:
+        nets = list(custom_allowed_nets)
+    return any(ip_obj in n for n in nets)
+
+
+def kill_socket_dst(dst_ip: str):
+    try:
+        ip_obj = ipaddress.ip_address(dst_ip)
+        target_expr = f"[{dst_ip}]" if ip_obj.version == 6 else dst_ip
+        subprocess.run(
+            ["ss", "--kill", "dst", target_expr],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+    except Exception:
+        pass
 
 
 def check_domain_blocked(hostname: str) -> tuple[bool, str]:
@@ -364,6 +414,21 @@ def is_public_internet_ip(ip_str: str) -> bool:
                 if 16 <= second <= 31:
                     return False
         return True
+    except Exception:
+        return False
+
+
+def is_private_lan_ip(ip_str: str) -> bool:
+    """Return True for non-loopback, non-multicast RFC1918 / Link-Local / ULA Private LAN addresses."""
+    if not ip_str or ip_str in ("0.0.0.0", "255.255.255.255", "::1", "::", "*"):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_loopback or ip_obj.is_multicast or ip_obj.is_unspecified:
+            return False
+        if ip_obj.version == 4 and ip_str.startswith("127."):
+            return False
+        return bool(ip_obj.is_private or ip_obj.is_link_local)
     except Exception:
         return False
 
@@ -739,6 +804,32 @@ def flush_outbound_summary():
     write_atomic_summary(OUTBOUND_SUMMARY_VAR, "\n".join(lines) + "\n")
 
 
+def flush_private_lan_summary():
+    lines = []
+    header = (
+        f"{'LAST SEEN':<19} | {'DIRECTION':<9} | {'PEER LAN IP':<21} | {'PORT (S->D)':<14} | "
+        f"{'PID / PPID':<13} | {'USER':<10} | {'SERVICE / SOFTWARE':<26} | {'COMMAND / HOST'}"
+    )
+    sep = "-" * 173
+    lines.append(header)
+    lines.append(sep)
+    items = list(private_summary_records.values())[-40:]
+    for rec in reversed(items):
+        svc_soft = f"{rec['service']} ({rec['software']})"
+        if len(svc_soft) > 26:
+            svc_soft = svc_soft[:23] + "..."
+        pid_ppid = f"{rec.get('pid', 0)}/{rec.get('ppid', 0)}"[:13]
+        peer_s = str(rec["peer_ip"])[:21]
+        port_col = format_port_col(rec.get("src_port", "0"), rec["dst_port"], rec["proto"])[:14]
+        usr_s = str(rec.get("user", "root"))[:10]
+        cmd_s = str(rec.get("detail", ""))[:50]
+        lines.append(
+            f"{rec['short_ts']:<19} | {rec['direction']:<9} | {peer_s:<21} | {port_col:<14} | "
+            f"{pid_ppid:<13} | {usr_s:<10} | {svc_soft:<26} | {cmd_s}"
+        )
+    write_atomic_summary(PRIVATE_SUMMARY_VAR, "\n".join(lines) + "\n")
+
+
 def flush_non_us_summary():
     lines = []
     header = (
@@ -892,8 +983,12 @@ def process_enriched_event(ev: dict):
 
     if is_self_or_probe_process(proc_info.get("pid", 0), proc_info, dst_ip, dst_port):
         return
-    if status != "BLOCKED" and proc_info.get("service") in ("unknown", "") and proc_info.get("comm") in ("unknown", ""):
-        return
+    if not proc_info.get("service") or proc_info.get("service") == "unknown":
+        proc_info = dict(proc_info)
+        proc_info["service"] = "kernel.net"
+    if not proc_info.get("comm") or proc_info.get("comm") == "unknown":
+        proc_info = dict(proc_info)
+        proc_info["comm"] = "netstack"
 
     cmdline = re.sub(r"[\r\n\t]+", " ", proc_info.get("cmdline", ""))[:240]
     cmdline_for_hint = proc_info.get("cmdline_full") or cmdline
@@ -1057,7 +1152,7 @@ def process_enriched_event(ev: dict):
                     outbound_summary_records.popitem(last=False)
                 flush_outbound_summary()
 
-        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("QWEN-LLM", "DOH-BYPASS")):
+        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("QWEN-LLM", "DOH-BYPASS", "PUBLIC-SSH")):
             record_non_us_traffic(
                 ts=ts,
                 status=status,
@@ -1070,6 +1165,54 @@ def process_enriched_event(ev: dict):
                 eval_res=eval_res,
                 note=note,
             )
+    elif (
+        not dst_ip.startswith("127.")
+        and not src_ip.startswith("127.")
+        and dst_ip != "::1"
+        and src_ip != "::1"
+        and (is_private_lan_ip(dst_ip) or is_private_lan_ip(src_ip))
+    ):
+        software = os.path.basename(exe) if exe and exe not in ("unknown", "") and not exe.startswith("UID:") else comm
+        direction = "INBOUND" if status == "INBOUND" else "OUTBOUND"
+        peer_ip = src_ip if direction == "INBOUND" else dst_ip
+        lan_dedup = (direction, proto, src_ip, dst_ip, dst_port if direction == "INBOUND" else dst_port, service, software)
+        now_l = time.time()
+        if now_l - seen_private_lan.get(lan_dedup, 0.0) >= 10.0:
+            seen_private_lan[lan_dedup] = now_l
+            lan_line = (
+                f"[{ts}] DIRECTION={direction:<8} STATUS={display_status:<9} PROTO={proto:<4} PORT={dst_port} "
+                f"SRC={src_ip}:{src_port} -> DST={dst_ip}:{dst_port} PEER={peer_ip} | "
+                f"PID={pid} PPID={ppid} USER={user} SERVICE={service} SOFTWARE={software} BINARY={exe} CMD=\"{cmdline}\""
+                + (f" | NOTE={note}" if note else "")
+            )
+            write_audit_log(PRIVATE_LOG_VAR, lan_line)
+            lan_json = dict(conn_json)
+            lan_json["direction"] = direction
+            lan_json["peer_ip"] = peer_ip
+            lan_json["software"] = software
+            write_audit_log(PRIVATE_JSONL_VAR, json.dumps(lan_json))
+
+            lan_sum_key = (direction, peer_ip, dst_port, proto, service, software)
+            with log_lock:
+                prev_cnt = private_summary_records.pop(lan_sum_key, {}).get("count", 0)
+                private_summary_records[lan_sum_key] = {
+                    "short_ts": ts[:19],
+                    "direction": direction,
+                    "peer_ip": peer_ip,
+                    "src_port": src_port,
+                    "dst_port": dst_port,
+                    "proto": proto,
+                    "pid": pid,
+                    "ppid": ppid,
+                    "user": user,
+                    "service": service,
+                    "software": software,
+                    "detail": cmdline or domain,
+                    "count": prev_cnt + 1,
+                }
+                while len(private_summary_records) > 100:
+                    private_summary_records.popitem(last=False)
+                flush_private_lan_summary()
 
 
 def enqueue_connection(
@@ -1433,20 +1576,51 @@ def nfqueue_dpi_worker():
                             inspected_host = parse_dns_packet(
                                 l4_data, src_ip, dst_ip, sport, dport, is_tcp=(proto_num == 6)
                             )
-                        elif proto_num == 6 and dport in (80, 443, 8080, 8443):
-                            now = time.time()
-                            if l4_data[0] == 0x16:
-                                inspected_host = parse_tls_client_hello_sni(l4_data)
+                        elif proto_num == 6:
+                            with policy_lock:
+                                block_pub_ssh = daemon_cfg.get("BLOCK_PUBLIC_SSH", True)
+                            if (
+                                block_pub_ssh
+                                and l4_data.startswith(b"SSH-")
+                                and is_public_internet_ip(dst_ip)
+                                and not is_custom_allowed_ip(dst_ip)
+                            ):
+                                verdict = NF_DROP
+                                threading.Thread(target=kill_socket_dst, args=(dst_ip,), daemon=True).start()
+                                uid_s = str(uid_val) if uid_val >= 0 else ""
+                                pinfo = find_correlating_process(
+                                    proto_str, src_ip, str(sport), dst_ip, str(dport), uid_s
+                                )
+                                ssh_dom = get_wire_hostname_hint(dst_ip, str(dport), str(sport))
+                                enqueue_connection(
+                                    ts=get_timestamp(),
+                                    status="BLOCKED",
+                                    proto=proto_str,
+                                    src_ip=src_ip,
+                                    src_port=str(sport),
+                                    dst_ip=dst_ip,
+                                    dst_port=str(dport),
+                                    proc_info=pinfo,
+                                    note=f"Blocked outbound Public SSH protocol handshake on port {dport}",
+                                    category="PUBLIC-SSH",
+                                    is_kernel_block=True,
+                                    explicit_domain=ssh_dom,
+                                    iface=out_ifname,
+                                )
                             else:
-                                mh = RE_HTTP_HOST.search(l4_data)
-                                if mh:
-                                    cand = mh.group(1).decode("ascii", errors="ignore").lower().strip(".")
-                                    if "." in cand:
-                                        inspected_host = cand
-                            if inspected_host:
-                                with wire_lock:
-                                    live_sni_map[(dst_ip, str(dport))] = (inspected_host, now)
-                                    live_sni_ip_map[dst_ip] = (inspected_host, now)
+                                now = time.time()
+                                if l4_data[0] == 0x16:
+                                    inspected_host = parse_tls_client_hello_sni(l4_data)
+                                else:
+                                    mh = RE_HTTP_HOST.search(l4_data)
+                                    if mh:
+                                        cand = mh.group(1).decode("ascii", errors="ignore").lower().strip(".")
+                                        if "." in cand:
+                                            inspected_host = cand
+                                if inspected_host:
+                                    with wire_lock:
+                                        live_sni_map[(dst_ip, str(dport))] = (inspected_host, now)
+                                        live_sni_ip_map[dst_ip] = (inspected_host, now)
 
                         if inspected_host:
                             is_blk, blk_cat = check_domain_blocked(inspected_host)
@@ -1712,6 +1886,45 @@ def find_correlating_process(proto: str, src_ip: str, src_port: str, dst_ip: str
     }
 
 
+listener_port_cache = BoundedDict(maxsize=512)
+
+
+def find_listening_process(proto: str, dst_ip: str, dst_port: str) -> dict:
+    """Resolve local daemon owning a listening port for inbound connection attribution."""
+    now = time.time()
+    ckey = (proto.upper(), str(dst_port))
+    cached = listener_port_cache.get(ckey)
+    if cached and now - cached[1] < 30.0:
+        return cached[0]
+    if str(dst_port).isdigit() and int(dst_port) > 0:
+        try:
+            flag = "-tlpna" if proto.upper() == "TCP" else "-ulpna"
+            res = subprocess.run(
+                ["ss", "-H", flag, f"sport = :{dst_port}"],
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+            )
+            mu = re.search(r'\("([^"]+)",pid=(\d+),fd=\d+\)', res.stdout)
+            if mu:
+                comm_s, pid_s = mu.groups()
+                pinfo = inspect_pid(int(pid_s), comm_s)
+                listener_port_cache[ckey] = (pinfo, now)
+                return pinfo
+        except Exception:
+            pass
+    return {
+        "pid": 0,
+        "ppid": 0,
+        "comm": f"port-{dst_port}",
+        "exe": f"{proto}/{dst_port}",
+        "cmdline": f"Inbound {proto} connection to {dst_ip}:{dst_port}",
+        "service": f"inbound-{proto.lower()}-{dst_port}",
+        "uid": 0,
+        "user": "root",
+    }
+
+
 def setup_tracepoints() -> str:
     """Create a dedicated, isolated ftrace instance so SecurePC never collides with global trace_pipe."""
     if not os.path.exists("/sys/kernel/tracing/instances"):
@@ -1861,18 +2074,17 @@ def trace_pipe_worker():
                                 continue
                         else:
                             pinfo = inspect_pid(pid, comm)
-                            if pinfo.get("service") == "unknown" and pinfo.get("exe") == comm:
-                                continue
                             cache_proc_event(proto, saddr, sport, daddr, dport, pinfo)
 
+                        is_in_syn = oldst == "TCP_SYN_RECV"
                         enqueue_connection(
                             ts=get_timestamp(),
-                            status="ALLOWED" if newst != "TCP_SYN_SENT" else "OUTBOUND",
+                            status="INBOUND" if is_in_syn else ("ALLOWED" if newst != "TCP_SYN_SENT" else "OUTBOUND"),
                             proto=proto,
-                            src_ip=saddr,
-                            src_port=sport,
-                            dst_ip=daddr,
-                            dst_port=dport,
+                            src_ip=daddr if is_in_syn else saddr,
+                            src_port=dport if is_in_syn else sport,
+                            dst_ip=saddr if is_in_syn else daddr,
+                            dst_port=sport if is_in_syn else dport,
                             proc_info=pinfo,
                             note=f"state={oldst}->{newst}",
                         )
@@ -1886,8 +2098,6 @@ def trace_pipe_worker():
                             continue
                         proto = PROTO_MAP.get(proto_num, f"PROTO-{proto_num}")
                         pinfo = inspect_pid(pid, comm)
-                        if pinfo.get("service") == "unknown" and pinfo.get("exe") == comm:
-                            continue
                         cache_proc_event(proto, saddr, sport, daddr, dport, pinfo)
                         if proto in ("UDP", "ICMP") or sport != "0" or dport != "0":
                             enqueue_connection(
@@ -1947,15 +2157,17 @@ def ss_poller_worker():
                     if pid_i == MY_PID or cert_inspector.is_probe_pid(pid_i) or is_kernel_or_irq_comm(comm):
                         continue
                     pinfo = inspect_pid(pid_i, comm)
-                    cache_proc_event(proto, s_ip, s_port, d_ip, d_port, pinfo)
+                    is_in_sock = s_port in ("22", "80", "443", "3000", "3389", "8080", "8643") and d_port not in ("22", "80", "443")
+                    if not is_in_sock:
+                        cache_proc_event(proto, s_ip, s_port, d_ip, d_port, pinfo)
                     enqueue_connection(
                         ts=get_timestamp(),
-                        status="ALLOWED" if state == "ESTAB" else "OUTBOUND",
+                        status="INBOUND" if is_in_sock else ("ALLOWED" if state == "ESTAB" else "OUTBOUND"),
                         proto=proto,
-                        src_ip=s_ip,
-                        src_port=s_port,
-                        dst_ip=d_ip,
-                        dst_port=d_port,
+                        src_ip=d_ip if is_in_sock else s_ip,
+                        src_port=d_port if is_in_sock else s_port,
+                        dst_ip=s_ip if is_in_sock else d_ip,
+                        dst_port=s_port if is_in_sock else d_port,
                         proc_info=pinfo,
                         note=f"socket-{state}",
                     )
@@ -1965,8 +2177,8 @@ def ss_poller_worker():
 
 
 def kernel_block_log_worker():
-    """Follow kernel logs for [SECUREPC-BLK:*] and [SECUREPC-OUT:*] events."""
-    re_sec = re.compile(r"\[SECUREPC-(BLK|OUT):([A-Z0-9_-]+)\]\s+(.*)")
+    """Follow kernel logs for [SECUREPC-BLK:*], [SECUREPC-OUT:*], and [SECUREPC-IN:*] events."""
+    re_sec = re.compile(r"\[SECUREPC-(BLK|OUT|IN):([A-Z0-9_-]+)\]\s+(.*)")
     re_kv = re.compile(r"(\w+)=([^\s]+)")
 
     try:
@@ -2004,7 +2216,10 @@ def kernel_block_log_worker():
         if kind == "OUT" and cert_inspector.is_active_probe(dst_ip, dpt):
             continue
 
-        pinfo = find_correlating_process(proto, src_ip, spt, dst_ip, dpt, uid_s)
+        if kind == "IN":
+            pinfo = find_listening_process(proto, dst_ip, dpt)
+        else:
+            pinfo = find_correlating_process(proto, src_ip, spt, dst_ip, dpt, uid_s)
         if kind == "OUT" and is_self_or_probe_process(pinfo.get("pid", 0), pinfo, dst_ip, dpt):
             continue
 
@@ -2023,6 +2238,20 @@ def kernel_block_log_worker():
                 category=category,
                 is_kernel_block=True,
                 iface=out_if or in_if,
+            )
+        elif kind == "IN":
+            enqueue_connection(
+                ts=ts,
+                status="INBOUND",
+                proto=proto,
+                src_ip=src_ip,
+                src_port=spt,
+                dst_ip=dst_ip,
+                dst_port=dpt,
+                proc_info=pinfo,
+                note=f"netfilter-inbound ({in_if or 'lan'})",
+                category=category,
+                iface=in_if,
             )
         else:
             enqueue_connection(
@@ -2057,7 +2286,7 @@ def seed_initial_outbound_summary():
                 continue
             s_ip, s_port = split_ss_host_port(local_addr)
             d_ip, d_port = split_ss_host_port(peer_addr)
-            if not is_public_internet_ip(d_ip):
+            if not (is_public_internet_ip(d_ip) or is_private_lan_ip(d_ip)):
                 continue
             mu = re_users.search(line)
             if mu:
@@ -2067,14 +2296,15 @@ def seed_initial_outbound_summary():
                 pinfo = inspect_pid(int(pid_s), comm)
             else:
                 pinfo = inspect_pid(0, "system-socket")
+            is_in_lan = is_private_lan_ip(d_ip) and s_port in ("22", "80", "443", "3000", "3389", "8080", "8643")
             enqueue_connection(
                 ts=get_timestamp(),
-                status="ALLOWED",
+                status="INBOUND" if is_in_lan else "ALLOWED",
                 proto=proto,
-                src_ip=s_ip,
-                src_port=s_port,
-                dst_ip=d_ip,
-                dst_port=d_port,
+                src_ip=d_ip if is_in_lan else s_ip,
+                src_port=d_port if is_in_lan else s_port,
+                dst_ip=s_ip if is_in_lan else d_ip,
+                dst_port=s_port if is_in_lan else d_port,
                 proc_info=pinfo,
                 note=f"active-{state}",
             )
@@ -2120,6 +2350,9 @@ def main():
         "outbound-internet.log",
         "outbound-internet.jsonl",
         "outbound-summary.txt",
+        "private-lan.log",
+        "private-lan.jsonl",
+        "private-lan-summary.txt",
         "non-us-traffic.log",
         "non-us-traffic.jsonl",
         "non-us-summary.txt",
@@ -2138,6 +2371,7 @@ def main():
             pass
 
     flush_outbound_summary()
+    flush_private_lan_summary()
     flush_non_us_summary()
 
     for _ in range(4):

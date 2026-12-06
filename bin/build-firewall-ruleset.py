@@ -114,6 +114,7 @@ def parse_conf(conf_path: str) -> dict[str, str]:
         "OUTBOUND_BLOCK_ACTION": "reject",
         "ENABLE_IPV6": "1",
         "BLOCK_DOH_DOT": "1",
+        "BLOCK_PUBLIC_SSH": "1",
         "ENFORCE_BROWSER_POLICIES": "1",
         "ENABLE_NFQUEUE_DPI": "1",
         "NFQUEUE_NUM": "5353",
@@ -252,6 +253,7 @@ def _nft_set_block(name: str, addr_type: str, elements: list[str]) -> list[str]:
 def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_uids: list[tuple[str, int]]) -> str:
     enable_v6 = cfg.get("ENABLE_IPV6", "1") == "1"
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
+    block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     use_nfq = cfg.get("ENABLE_NFQUEUE_DPI", "1") == "1"
     qnum = int(cfg.get("NFQUEUE_NUM", "5353") or "5353")
     use_reject = cfg.get("OUTBOUND_BLOCK_ACTION", "reject").lower() == "reject"
@@ -319,6 +321,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         ("blk_dyn", "DYN-DOM"),
         ("blk_custom", "CUSTOM-BLK"),
         ("blk_doh", "DOH-BYPASS"),
+        ("blk_pub_ssh", "PUBLIC-SSH"),
         ("blk_sandbox", "QWEN-LLM"),
     ]
     for cname, tag in blk_chains:
@@ -341,8 +344,10 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
     # Shared Egress Enforcement Chain (invoked by both host output and container forward)
     out.append("    chain egress_enforce {")
     if sets["custom_allow_v4"]:
+        out.append('        ip daddr @custom_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:ALLOW] " level warn flags skuid')
         out.append("        ip daddr @custom_allow_v4 accept")
     if enable_v6 and sets["custom_allow_v6"]:
+        out.append('        ip6 daddr @custom_allow_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:ALLOW] " level warn flags skuid')
         out.append("        ip6 daddr @custom_allow_v6 accept")
 
     if block_doh:
@@ -376,18 +381,24 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
     if use_nfq:
         out.append(f"        meta l4proto {{ tcp, udp }} th dport {{ 53, 5353 }} queue num {qnum} bypass")
 
-    # Exempt private RFC1918 / link-local / multicast LAN traffic
+    # Log and allow private RFC1918 / link-local LAN traffic (excluding multicast/broadcast noise)
+    out.append('        ip daddr @lan_v4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
     out.append("        ip daddr @lan_v4 accept")
     if enable_v6:
+        out.append('        ip6 daddr @lan_v6 ip6 daddr != ff00::/8 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
         out.append("        ip6 daddr @lan_v6 accept")
+
+    # Default-block outbound SSH (TCP 22) to all Public Internet IPs & domains
+    if block_pub_ssh:
+        out.append("        tcp dport 22 jump blk_pub_ssh")
 
     # Log every NEW outbound public internet connection
     out.append('        ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:NET] " level warn flags skuid')
 
-    # Inspect initial HTTP Host & TLS ClientHello SNI packets via fail-safe NFQUEUE
+    # Inspect initial TCP payload packets (HTTP Host, TLS ClientHello SNI, and non-standard port SSH banners) via fail-safe NFQUEUE
     if use_nfq:
         out.append(
-            f"        tcp dport {{ 80, 443, 8080, 8443 }} tcp flags & (syn | fin | rst) == 0 "
+            f"        meta l4proto tcp tcp flags & (syn | fin | rst) == 0 "
             f"ct original packets <= 6 queue num {qnum} bypass"
         )
 
@@ -405,15 +416,19 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         out.append("        ip6 saddr ::1 accept")
     out.append("        ct state invalid drop")
     if sets["custom_allow_v4"]:
+        out.append('        ip saddr @custom_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
         out.append("        ip saddr @custom_allow_v4 accept")
     if enable_v6 and sets["custom_allow_v6"]:
+        out.append('        ip6 saddr @custom_allow_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
         out.append("        ip6 saddr @custom_allow_v6 accept")
     out.extend([
+        '        ip saddr @lan_v4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
         "        ip saddr @lan_v4 accept",
         "        ip saddr @dyn_blk_v4 jump blk_inbound",
     ])
     if enable_v6:
         out.extend([
+            '        ip6 saddr @lan_v6 ip6 daddr != ff00::/8 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
             "        ip6 saddr @lan_v6 accept",
             "        ip6 saddr @dyn_blk_v6 jump blk_inbound",
         ])
@@ -438,6 +453,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             "        ip6 saddr @me_v6 jump blk_inbound",
         ])
     out.extend([
+        '        ct state new limit rate 300/minute burst 100 packets log prefix "[SECUREPC-IN:NET] " level warn',
         "        ct state established,related accept",
         "    }",
     ])
@@ -582,6 +598,7 @@ def generate_iptables_family(
     prefix = "SECUREPC6" if ipv6 else "SECUREPC"
     set_pfx = "securepc6" if ipv6 else "securepc"
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
+    block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     use_nfq = include_nfqueue and (cfg.get("ENABLE_NFQUEUE_DPI", "1") == "1")
     qnum = int(cfg.get("NFQUEUE_NUM", "5353") or "5353")
     use_reject = cfg.get("OUTBOUND_BLOCK_ACTION", "reject").lower() == "reject"
@@ -599,6 +616,7 @@ def generate_iptables_family(
         (f"{prefix}_BLK_ME_DOM", "ME-DOM"),
         (f"{prefix}_BLK_ME_IP", "ME-IP"),
         (f"{prefix}_BLK_DOH", "DOH-BYPASS"),
+        (f"{prefix}_BLK_PUB_SSH", "PUBLIC-SSH"),
         (f"{prefix}_BLK_CUSTOM", "CUSTOM-BLK"),
         (f"{prefix}_BLK_QWEN_LLM", "QWEN-LLM"),
     ]
@@ -666,16 +684,23 @@ def generate_iptables_family(
     lines.append(f"-A {eg} -p udp -m multiport --dports 53,5353 -j {prefix}_DNS_DPI")
     lines.append(f"-A {eg} -p tcp --dport 53 -j {prefix}_DNS_DPI")
 
-    # Exempt LAN
+    # Exempt LAN (after logging new LAN connections)
+    lines.append(
+        f'-A {eg} -m set --match-set {set_pfx}_lan dst -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-OUT:LAN] " --log-level 4 --log-uid'
+    )
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_lan dst -j RETURN")
+
+    # Default-block outbound SSH (TCP 22) to all Public Internet IPs & domains
+    if block_pub_ssh:
+        lines.append(f"-A {eg} -p tcp --dport 22 -j {prefix}_BLK_PUB_SSH")
 
     # Log NEW public internet connections
     lines.append(f"-A {eg} -m conntrack --ctstate NEW -j {prefix}_LOG_OUT")
 
-    # Inspect initial HTTP / TLS ClientHello SNI packets via fail-safe NFQUEUE
+    # Inspect initial TCP payload packets via fail-safe NFQUEUE
     if use_nfq:
         lines.append(
-            f"-A {eg} -p tcp -m multiport --dports 80,443,8080,8443 "
+            f"-A {eg} -p tcp "
             f"--tcp-flags SYN,FIN,RST NONE -m connbytes --connbytes 0:6 "
             f"--connbytes-dir original --connbytes-mode packets "
             f"-j NFQUEUE --queue-num {qnum} --queue-bypass"
@@ -705,6 +730,9 @@ def generate_iptables_family(
     lines.append(f"-A {prefix}_IN -s {lo_dst} -j RETURN")
     lines.append(f"-A {prefix}_IN -m conntrack --ctstate INVALID -j DROP")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_custom_allow src -j RETURN")
+    lines.append(
+        f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
+    )
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -j RETURN")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_dyn_blk src -j {prefix}_BLK_INBOUND")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_custom_blk src -j {prefix}_BLK_INBOUND")
@@ -725,6 +753,7 @@ def generate_iptables_family(
 def generate_solaris_pf(cfg: dict[str, str], sets: dict[str, list[str]]) -> str:
     """Generate Solaris 11.4 Packet Filter (pf.conf) anchor ruleset."""
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
+    block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     use_reject = cfg.get("OUTBOUND_BLOCK_ACTION", "reject").lower() == "reject"
     ret_kw = "return" if use_reject else "drop"
 
@@ -758,6 +787,8 @@ def generate_solaris_pf(cfg: dict[str, str], sets: dict[str, list[str]]) -> str:
         "pass quick from <securepc_allow> to any no state",
         "pass out quick from any to <securepc_allow> keep state",
     ]
+    if block_pub_ssh:
+        lines.append(f"block {ret_kw} out log quick proto tcp from any to !<securepc_allow> port 22")
     if block_doh:
         lines.append(f"block {ret_kw} out log quick proto {{ tcp, udp }} from any to any port 853")
         lines.append(f"block {ret_kw} out log quick proto {{ tcp, udp }} from any to <securepc_doh> port 443")
