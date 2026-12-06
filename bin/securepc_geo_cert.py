@@ -32,7 +32,7 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAR_LIB_DIR = "/var/lib/securepc"
 LOG_DIR_VAR = "/var/log/securepc"
-SECUREPC_VERSION = "1.1.0"
+SECUREPC_VERSION = "1.2.0"
 for _vf in ("/usr/local/lib/securepc/VERSION", os.path.join(BASE_DIR, "VERSION")):
     if os.path.isfile(_vf):
         try:
@@ -344,7 +344,7 @@ DUMMY_CERT_NAMES = {
     "kubernetes ingress controller fake certificate",
 }
 
-TLS_COMMON_PORTS = {443, 8443, 853, 993, 995, 465, 636, 5443, 8543, 8643, 9443, 11443}
+TLS_COMMON_PORTS = {443, 8443, 9443, 853, 993, 995, 465, 636}
 
 
 def get_country_name(cc: str) -> str:

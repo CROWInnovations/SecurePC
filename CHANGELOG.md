@@ -6,26 +6,36 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [1.2.0] - 2026-12-06
+
+### Added
+- **Direct GitHub Version Check & Self-Updater (`securepc update` / `--update` / `-u`)**:
+  - Added `bin/securepc-update.py` using Python standard-library verified HTTPS (`TLSv1.2+`) to query the latest version directly from `CROWInnovations/SecurePC` (`VERSION` with GitHub Tags API fallback), compare Semantic Versions against the local installation, and perform a path-traversal-guarded in-place upgrade when GitHub has a newer release while preserving `/etc/securepc/*` policies and `/var/log/securepc/*` logs.
+  - Added `--check` (`securepc check-update`) for unprivileged version checks and `--force` for clean reinstallation.
+
+### Changed
+- **Dynamic Local Listening-Port Attribution (`bin/securepc-monitor.py`)**: Replaced static port lists for inbound socket direction detection with live local listening-socket discovery (`is_local_listening_port`), accurately attributing inbound traffic across any bound service port on any host.
+- **Sanitized Sandbox Chain Naming (`bin/build-firewall-ruleset.py`, `bin/securepc-monitor.py`)**: Standardized per-UID LAN sandbox chain/category labels to `SANDBOX-UID` (`SECUREPC_BLK_SANDBOX`) and standardized default TLS inspection port sets (`bin/securepc_geo_cert.py`).
+- **Focused Documentation (`README.md`)**: Streamlined capabilities, installation/update workflows, CLI command table, and configuration reference.
+
+---
+
 ## [1.1.0] - 2026-12-06
 
 ### Added
 - **Default Outbound Public Internet SSH Blocking (`BLOCK_PUBLIC_SSH="1"`)**:
-  - Kernel-level outbound `TCP/22` block rules across all supported backends (`nftables` `blk_pub_ssh`, `iptables`/`ip6tables` `SECUREPC_PUB_SSH`, and Solaris `pf`) targeting public Internet destinations (`[SECUREPC-BLK:PUBLIC-SSH]`) while automatically exempting Private RFC1918/ULA LAN subnets and `/etc/securepc/allowlist-ips.txt`.
-  - Synchronous `NFQUEUE` deep-packet inspection (`bin/securepc-monitor.py`) across all outbound TCP initial payload packets (`ct original packets <= 6`) to detect and drop covert `SSH-` protocol handshakes over non-standard public ports, paired with active socket termination (`ss --kill`) and `[BLOCKED:PUBLIC-SSH]` alerting.
+  - Kernel-level outbound `TCP/22` block rules across `nftables` (`blk_pub_ssh`), `iptables`/`ip6tables` (`SECUREPC_BLK_PUB_SSH`), and Solaris `pf` targeting public Internet destinations (`[SECUREPC-BLK:PUBLIC-SSH]`) while exempting Private RFC1918/ULA LAN subnets and `/etc/securepc/allowlist-ips.txt`.
+  - Synchronous `NFQUEUE` deep-packet inspection (`bin/securepc-monitor.py`) across outbound TCP initial payload packets to detect and drop covert `SSH-` protocol handshakes over non-standard public ports with active socket termination (`ss --kill`).
   - Installer flag `--no-public-ssh-block` and non-destructive upgrade backfill of `BLOCK_PUBLIC_SSH="1"` in `/etc/securepc/securepc.conf` (`install.sh`).
 - **Private / LAN Inbound & Outbound Connection Auditing (`securepc lan` / `securepc private`)**:
-  - Dedicated audit logs (`/var/log/securepc/private-lan.log`, `private-lan.jsonl`, and rolling `private-lan-summary.txt`) tracking non-loopback, non-multicast RFC1918, Link-Local, and IPv6 ULA inbound and outbound connections.
-  - Kernel firewall connection-state logging for allowed Private LAN and custom allowlisted traffic (`[SECUREPC-IN:LAN]`, `[SECUREPC-OUT:LAN]`, `[SECUREPC-IN:ALLOW]`, `[SECUREPC-OUT:ALLOW]`).
-  - Local listening-daemon resolution (`find_listening_process` in `bin/securepc-monitor.py`) attributing inbound LAN connections to the exact local server `PID`, `PPID`, user, service, and binary.
-  - Interactive Console/SSH login summary section (`bin/securepc-login-notify.sh`) displaying recent Private/LAN accesses alongside blocked Public SSH attempt counters.
+  - Dedicated audit logs (`/var/log/securepc/private-lan.log`, `private-lan.jsonl`, and `private-lan-summary.txt`) tracking non-loopback, non-multicast RFC1918, Link-Local, and IPv6 ULA inbound and outbound connections.
+  - Local listening-daemon resolution (`find_listening_process`) attributing inbound LAN connections to the exact local server `PID`, `PPID`, user, service, and binary, plus Console/SSH login summary integration (`bin/securepc-login-notify.sh`).
 - **Explicit Release Versioning (`VERSION`, `securepc version`)**:
-  - Added canonical `VERSION` file (`1.1.0`), installed to `/usr/local/lib/securepc/VERSION`.
-  - Added `securepc version` (`-v` / `--version`) CLI command and version reporting in `securepc status` and CLI/daemon startup banners (`bin/securepc`, `bin/securepc-lib.sh`, `bin/securepc-banner.sh`, `bin/securepc_geo_cert.py`).
+  - Added canonical `VERSION` file installed to `/usr/local/lib/securepc/VERSION`, `securepc version` (`-v` / `--version`), and version headers across CLI status and banners.
 
 ### Changed
-- **`securepc reload` Readiness Synchronization (`bin/securepc`)**: Waits up to 6 seconds after restarting `securepc-monitor.service` to verify the synchronous `NFQUEUE` listener is bound in `/proc/net/netfilter/nfnetlink_queue` before returning.
-- **Fallback Socket Attribution (`bin/securepc-monitor.py`)**: Retains kernel/ephemeral socket events under `kernel.net` / `netstack` instead of silently dropping unattributed short-lived allowed sockets, and excludes `PUBLIC-SSH` policy blocks from Non-US geolocation alert queues.
-- **Installer & Desktop Alert Parity (`install.sh`, `bin/securepc-gui-notify.sh`)**: Pre-creates `private-lan.log`, `private-lan.jsonl`, and `private-lan-summary.txt` with `0640` `root:securepc` permissions and updated desktop notification copy to include Public SSH & DoH blocks.
+- **`securepc reload` Readiness Synchronization (`bin/securepc`)**: Waits up to 6 seconds after restarting `securepc-monitor.service` to verify the synchronous `NFQUEUE` listener is bound before returning.
+- **Installer & Desktop Alert Parity (`install.sh`, `bin/securepc-gui-notify.sh`)**: Pre-creates `private-lan*` audit logs (`0640` `root:securepc`) and updated desktop notification copy to include Public SSH & DoH blocks.
 
 ---
 

@@ -322,7 +322,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         ("blk_custom", "CUSTOM-BLK"),
         ("blk_doh", "DOH-BYPASS"),
         ("blk_pub_ssh", "PUBLIC-SSH"),
-        ("blk_sandbox", "QWEN-LLM"),
+        ("blk_sandbox", "SANDBOX-UID"),
     ]
     for cname, tag in blk_chains:
         out.append(f"    chain {cname} {{")
@@ -618,7 +618,7 @@ def generate_iptables_family(
         (f"{prefix}_BLK_DOH", "DOH-BYPASS"),
         (f"{prefix}_BLK_PUB_SSH", "PUBLIC-SSH"),
         (f"{prefix}_BLK_CUSTOM", "CUSTOM-BLK"),
-        (f"{prefix}_BLK_QWEN_LLM", "QWEN-LLM"),
+        (f"{prefix}_BLK_SANDBOX", "SANDBOX-UID"),
     ]
     chains = [
         f"{prefix}_OUT",
@@ -716,7 +716,7 @@ def generate_iptables_family(
     lines.append(f"-A {prefix}_OUT -m conntrack --ctstate INVALID -j DROP")
     for uname, uid in sandbox_uids:
         lines.append(f"-A {prefix}_OUT -m owner --uid-owner {uid} -m set --match-set {set_pfx}_lan dst -j RETURN")
-        lines.append(f"-A {prefix}_OUT -m owner --uid-owner {uid} -j {prefix}_BLK_QWEN_LLM")
+        lines.append(f"-A {prefix}_OUT -m owner --uid-owner {uid} -j {prefix}_BLK_SANDBOX")
     lines.append(f"-A {prefix}_OUT -j {eg}")
     lines.append(f"-A {prefix}_OUT -j RETURN")
 

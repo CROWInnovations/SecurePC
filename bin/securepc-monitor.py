@@ -1152,7 +1152,7 @@ def process_enriched_event(ev: dict):
                     outbound_summary_records.popitem(last=False)
                 flush_outbound_summary()
 
-        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("QWEN-LLM", "DOH-BYPASS", "PUBLIC-SSH")):
+        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("SANDBOX-UID", "DOH-BYPASS", "PUBLIC-SSH")):
             record_non_us_traffic(
                 ts=ts,
                 status=status,
@@ -1887,6 +1887,40 @@ def find_correlating_process(proto: str, src_ip: str, src_port: str, dst_ip: str
 
 
 listener_port_cache = BoundedDict(maxsize=512)
+_listening_ports_snap = (set(), 0.0)
+
+
+def is_local_listening_port(port_str: str) -> bool:
+    """Return True if port_str is currently bound as a local listening socket."""
+    global _listening_ports_snap
+    if not port_str or not port_str.isdigit():
+        return False
+    now = time.time()
+    ports, ts = _listening_ports_snap
+    if now - ts > 15.0:
+        fresh = set()
+        try:
+            res = subprocess.run(
+                ["ss", "-H", "-tlun"],
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+            )
+            for ln in res.stdout.splitlines():
+                parts = ln.split()
+                if len(parts) >= 4:
+                    _, lp = split_ss_host_port(parts[3])
+                    if lp.isdigit():
+                        fresh.add(lp)
+        except Exception:
+            pass
+        if fresh:
+            ports = fresh
+        _listening_ports_snap = (ports, now)
+    if ports:
+        return port_str in ports
+    p_int = int(port_str)
+    return p_int < 1024 or port_str in ("3389", "8080", "8443")
 
 
 def find_listening_process(proto: str, dst_ip: str, dst_port: str) -> dict:
@@ -2157,7 +2191,7 @@ def ss_poller_worker():
                     if pid_i == MY_PID or cert_inspector.is_probe_pid(pid_i) or is_kernel_or_irq_comm(comm):
                         continue
                     pinfo = inspect_pid(pid_i, comm)
-                    is_in_sock = s_port in ("22", "80", "443", "3000", "3389", "8080", "8643") and d_port not in ("22", "80", "443")
+                    is_in_sock = is_local_listening_port(s_port) and not is_local_listening_port(d_port)
                     if not is_in_sock:
                         cache_proc_event(proto, s_ip, s_port, d_ip, d_port, pinfo)
                     enqueue_connection(
@@ -2296,7 +2330,7 @@ def seed_initial_outbound_summary():
                 pinfo = inspect_pid(int(pid_s), comm)
             else:
                 pinfo = inspect_pid(0, "system-socket")
-            is_in_lan = is_private_lan_ip(d_ip) and s_port in ("22", "80", "443", "3000", "3389", "8080", "8643")
+            is_in_lan = is_private_lan_ip(d_ip) and is_local_listening_port(s_port) and not is_local_listening_port(d_port)
             enqueue_connection(
                 ts=get_timestamp(),
                 status="INBOUND" if is_in_lan else "ALLOWED",

@@ -12,7 +12,7 @@
 PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
 export PATH
 
-SECUREPC_VERSION="1.1.0"
+SECUREPC_VERSION="1.2.0"
 SECUREPC_INSTALL_ROOT="/usr/local/lib/securepc"
 SECUREPC_CONF_DIR="/etc/securepc"
 SECUREPC_VAR_LIB="/var/lib/securepc"

@@ -202,6 +202,7 @@ for f in \
     securepc-browser-policy.py \
     securepc_geo_cert.py \
     securepc-lookup.py \
+    securepc-update.py \
     securepc-monitor.py; do
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done

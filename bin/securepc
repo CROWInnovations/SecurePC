@@ -19,6 +19,7 @@
 #   securepc block <IP_OR_DOMAIN>      - Add IP/CIDR or domain to /etc/securepc/blocklist-* & reload
 #   securepc banner | login-banner     - Display SecurePC banner & interactive login traffic summary
 #   securepc ack                       - Clear unread critical alerts & Non-US queues (requires sudo)
+#   securepc update [--check]          - Check GitHub & update installed SecurePC if newer (alias: --update, -u)
 #   securepc update-lists              - Refresh Worldwide RIR GeoIP & ASN blocklists & hot-reload
 #   securepc reload [--backend X]      - Atomically reload firewall profile & daemon config
 #   securepc version | --version       - Print SecurePC release version
@@ -54,7 +55,7 @@ VAR_LOG_DIR="${SECUREPC_VAR_LOG}"
 cmd="${1:-status}"
 
 case "${cmd}" in
-    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|block|update-lists|version|-v|--version|-V|-h|--help|help)
+    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|block|update|--update|-u|self-update|upgrade|check-update|--check-update|update-lists|version|-v|--version|-V|-h|--help|help)
         ;;
     *)
         if command -v print_securepc_banner >/dev/null 2>&1; then
@@ -76,7 +77,7 @@ case "${cmd}" in
     status)
         ACTIVE_BE="$(securepc_get_active_backend)"
         echo "=== [1] SecurePC Services & Active Firewall Engine ==="
-        echo "  - Version:            v${SECUREPC_VERSION:-1.1.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        echo "  - Version:            v${SECUREPC_VERSION:-1.2.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
         echo "  - Outbound Action:    ${OUTBOUND_BLOCK_ACTION}  |  Public SSH Block: $( [ "${BLOCK_PUBLIC_SSH:-1}" = "1" ] && echo "ENABLED" || echo "disabled" )  |  DoH/DoT Anti-Bypass: $( [ "${BLOCK_DOH_DOT}" = "1" ] && echo "ENABLED" || echo "disabled" )"
         if command -v systemctl >/dev/null 2>&1; then
             echo "  - Firewall Unit:      $(systemctl is-active securepc-firewall.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-firewall.service 2>/dev/null || echo disabled))"
@@ -354,6 +355,15 @@ case "${cmd}" in
         echo "Unread critical blocked alerts and Non-US login queues cleared. Historical audit logs remain intact."
         ;;
 
+    update|--update|-u|self-update|upgrade)
+        shift
+        exec /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-update.py" "$@"
+        ;;
+
+    check-update|--check-update)
+        exec /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-update.py" --check
+        ;;
+
     update-lists)
         echo "Refreshing Worldwide RIR GeoIP & ASN blocklists..."
         run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/build-ip-lists.py" --lists-dir "${SECUREPC_LISTS_DIR}"
@@ -390,7 +400,7 @@ case "${cmd}" in
         ;;
 
     version|-v|--version|-V)
-        echo "SecurePC v${SECUREPC_VERSION:-1.1.0}"
+        echo "SecurePC v${SECUREPC_VERSION:-1.2.0}"
         exit 0
         ;;
 
@@ -416,6 +426,7 @@ Commands:
   allow <IP_OR_CIDR>        Add IP/CIDR to /etc/securepc/allowlist-ips.txt & reload
   block <IP_OR_DOMAIN>      Add IP/CIDR or domain to /etc/securepc/blocklist-* & reload
   ack                       Clear unread critical alerts & Non-US queues (requires sudo)
+  update [--check|--force]  Check GitHub & update installed SecurePC if newer (alias: --update, -u)
   update-lists              Refresh Worldwide RIR GeoIP & ASN blocklists & hot-reload
   reload [--backend X]      Atomically reload firewall profile & daemon config
   version | --version       Show SecurePC version
@@ -425,7 +436,7 @@ EOF
         ;;
 
     *)
-        echo "Usage: ${CLI_NAME} {status|doctor|lookup <TARGET>|non-us [N]|cert <IP> [PORT] [SNI]|outbound [N]|lan [N]|blocked [N]|connections [N]|allow <CIDR>|block <TARGET>|banner|login-banner|ack|update-lists|reload|version|uninstall}" >&2
+        echo "Usage: ${CLI_NAME} {status|doctor|lookup <TARGET>|non-us [N]|cert <IP> [PORT] [SNI]|outbound [N]|lan [N]|blocked [N]|connections [N]|allow <CIDR>|block <TARGET>|banner|login-banner|ack|update|--update|update-lists|reload|version|uninstall}" >&2
         exit 1
         ;;
 esac

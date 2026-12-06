@@ -23,7 +23,7 @@ print_securepc_banner() {
         SPC_RST='\033[0m'
     fi
 
-    _spc_ver="${SECUREPC_VERSION:-1.1.0}"
+    _spc_ver="${SECUREPC_VERSION:-1.2.0}"
     _spc_hdr="SecurePC v${_spc_ver}"
     _spc_pad_l=$(( (96 - ${#_spc_hdr}) / 2 ))
     _spc_pad_r=$(( 96 - ${#_spc_hdr} - _spc_pad_l ))
