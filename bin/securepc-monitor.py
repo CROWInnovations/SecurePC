@@ -1152,7 +1152,7 @@ def process_enriched_event(ev: dict):
                     outbound_summary_records.popitem(last=False)
                 flush_outbound_summary()
 
-        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("SANDBOX-UID", "DOH-BYPASS", "PUBLIC-SSH")):
+        if eval_res["is_non_us"] or (status == "BLOCKED" and category not in ("SANDBOX-UID", "DOH-BYPASS", "PUBLIC-SSH", "UNSOLICITED-IN")):
             record_non_us_traffic(
                 ts=ts,
                 status=status,
@@ -2250,7 +2250,7 @@ def kernel_block_log_worker():
         if kind == "OUT" and cert_inspector.is_active_probe(dst_ip, dpt):
             continue
 
-        if kind == "IN":
+        if kind == "IN" or (kind == "BLK" and category in ("INBOUND", "UNSOLICITED-IN")):
             pinfo = find_listening_process(proto, dst_ip, dpt)
         else:
             pinfo = find_correlating_process(proto, src_ip, spt, dst_ip, dpt, uid_s)

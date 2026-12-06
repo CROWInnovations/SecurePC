@@ -1,14 +1,15 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v1.2.0`)
+# SecurePC (`v1.3.0`)
 
-Host-level firewall enforcement, regional IP/domain blocking, outbound Public SSH blocking, anti-DoH/DoT enforcement, and process-level (`PID`, `PPID`, `User`, `Service`, `Binary`) connection auditing for Linux and Solaris/illumos.
+Host-level firewall enforcement, default-drop inbound & unused-port blocking, regional IP/domain blocking, outbound Public SSH blocking, anti-DoH/DoT enforcement, and process-level (`PID`, `PPID`, `User`, `Service`, `Binary`) connection auditing for Linux and Solaris/illumos.
 
 - **Docs:** [`CHANGELOG.md`](./CHANGELOG.md) · [`IP-AND-RANGE-INVENTORY.md`](./IP-AND-RANGE-INVENTORY.md) · [`VERSION`](./VERSION)
 
 ## Capabilities & Features
 
 - **Multi-Backend Kernel Firewall:** Automatically selects dual-stack `nftables` (`table inet securepc`) on modern Linux, falls back to `iptables` + `ip6tables` + `ipset` on legacy kernels, and supports Solaris `pf` (`solaris_ipf`) with early-boot `systemd` persistence (`Before=network-pre.target`).
+- **Default-Drop Inbound & Unused Port Blocking:** Drops all unsolicited inbound connections from the public Internet by default (`policy drop`) and restricts Private LAN inbound access strictly to configured service ports (`22,80,443` TCP and `443` UDP by default), blocking all unused ports (`1–65535`) while permitting `ESTABLISHED,RELATED` replies, DHCP, and RFC 4890 ICMP/ICMPv6 control traffic.
 - **Regional IP & Domain Blocking:** Blocks inbound, outbound, and container-forwarded IPv4/IPv6 traffic for China (`.cn`, `.中国`, Beijing ASNs, `aliyuncs.com`), Russia (`.ru`, `.su`, `.рф`), Iran (`.ir`, `.ایران`), and 16 Middle East country allocations (`AE, BH, CY, EG, IL, IQ, JO, KW, LB, OM, PS, QA, SA, SY, TR, YE`), plus admin-defined custom blocklists.
 - **Public Internet SSH Blocking:** Blocks outbound SSH to public Internet destinations on `TCP/22` and drops covert `SSH-` protocol handshakes on non-standard ports via synchronous `NFQUEUE` inspection (while allowing Private LAN SSH and `/etc/securepc/allowlist-ips.txt`).
 - **Encrypted DNS & SNI Anti-Bypass:** Blocks DoT/DoQ (`TCP/UDP 853`) and public DoH resolvers (`TCP/UDP 443`), installs OS-level Firefox & Chromium/Chrome/Brave/Edge policies (`DnsOverHttpsMode=off`, `EncryptedClientHelloEnabled=false`), and inspects outbound DNS QNAMEs, TLS `ClientHello` SNI, and HTTP `Host` headers.
@@ -41,12 +42,12 @@ sudo securepc --update              # Update local SecurePC installation if GitH
 
 | Command | Description |
 | :--- | :--- |
-| `securepc status` | Show version, active firewall backend, set counters & service status |
-| `securepc doctor` | Run 8-point security, NFQUEUE, policy & permission health check |
+| `securepc status` | Show version, active firewall backend, inbound/outbound posture & service status |
+| `securepc doctor` | Run 8-point security, default-drop inbound, NFQUEUE, policy & permission check |
 | `securepc outbound [N]` | Show recent outbound Internet connections |
 | `securepc lan [N]` | Show recent Private / LAN inbound & outbound connections (`private`) |
 | `securepc non-us [N]` | Show flagged Non-US connections & unread login summary |
-| `securepc blocked [N]` | Show blocked attempts (Public SSH, CN, RU, IR, Middle East, DoH) |
+| `securepc blocked [N]` | Show blocked attempts (Unsolicited Inbound, Public SSH, CN, RU, IR, ME, DoH) |
 | `securepc connections [N]` | Show recent tracked connections across all protocols |
 | `securepc lookup <TARGET>` | Attribute traffic by domain, IP, program name, or `PID` |
 | `securepc cert <IP> [PORT] [SNI]` | Inspect RIR GeoIP country & OpenSSL X.509 certificate for an IP |
@@ -67,8 +68,13 @@ Reload after editing with `sudo securepc reload`:
 | Setting | Default | Values / Purpose |
 | :--- | :--- | :--- |
 | `FIREWALL_BACKEND` | `"auto"` | `auto`, `nftables`, `iptables`, `solaris_ipf` |
+| `DEFAULT_DROP_INBOUND` | `"1"` | `1` (drop unsolicited inbound & block unused ports) or `0` |
+| `INBOUND_LAN_TCP_PORTS` | `"22,80,443"` | Allowed Private LAN TCP ports/ranges (all other ports dropped) |
+| `INBOUND_LAN_UDP_PORTS` | `"443"` | Allowed Private LAN UDP ports/ranges (all other ports dropped) |
+| `INBOUND_PUBLIC_TCP_PORTS` | `""` | Allowed Public Internet TCP ports (empty = block all) |
+| `INBOUND_PUBLIC_UDP_PORTS` | `""` | Allowed Public Internet UDP ports (empty = block all) |
 | `OUTBOUND_BLOCK_ACTION` | `"reject"` | `reject` (fast TCP RST / ICMP reject) or `drop` (silent) |
-| `ENABLE_IPV6` | `"1"` | `1` (enforce IPv6 GeoIP/DPI) or `0` |
+| `ENABLE_IPV6` | `"1"` | `1` (enforce IPv6 GeoIP/DPI & default-drop) or `0` |
 | `BLOCK_DOH_DOT` | `"1"` | `1` (block DoT/DoQ `853` & public DoH resolvers) or `0` |
 | `BLOCK_PUBLIC_SSH` | `"1"` | `1` (block public Internet SSH on `TCP/22` + DPI) or `0` |
 | `ENFORCE_BROWSER_POLICIES` | `"1"` | `1` (lock browser DoH=off & ECH=false) or `0` |

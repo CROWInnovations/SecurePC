@@ -212,7 +212,7 @@ fi
 if [ "${QUIET}" -eq 0 ]; then
     echo "========================================================================"
     echo " SECUREPC PRODUCTION FIREWALL PROFILE ACTIVE"
-    echo " - Active Engine:        ${ACTIVE_BACKEND} (Mode: ${OUTBOUND_BLOCK_ACTION})"
+    echo " - Active Engine:        ${ACTIVE_BACKEND} (Outbound: ${OUTBOUND_BLOCK_ACTION} | Inbound: $( [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ] && echo "default-drop" || echo "accept" ))"
     echo " - Hard-Blocked Regions: China (.cn, Beijing, aliyuncs.com),"
     echo "                         Russia (.ru, .su, .рф),"
     echo "                         Iran (.ir, .ایران),"

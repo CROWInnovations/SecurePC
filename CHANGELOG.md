@@ -6,6 +6,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [1.3.0] - 2026-12-06
+
+### Added
+- **Default-Drop Unsolicited Inbound & Unused Port Blocking (`DEFAULT_DROP_INBOUND="1"`)**:
+  - Enforces default-drop inbound policy across `nftables` (`chain input` `policy drop;`), `iptables`/`ip6tables` (`SECUREPC_BLK_UNSOL_IN`), and Solaris `pf` (`block drop in log all`).
+  - Blocks all unsolicited Public Internet inbound ports by default (`INBOUND_PUBLIC_TCP_PORTS=""`, `INBOUND_PUBLIC_UDP_PORTS=""`) and restricts Private LAN inbound traffic strictly to configured service ports (`INBOUND_LAN_TCP_PORTS="22,80,443"`, `INBOUND_LAN_UDP_PORTS="443"`), dropping all unused ports (`1–65535`) while preserving `ESTABLISHED,RELATED` flows, DHCPv4/v6 client replies, and RFC 4890 ICMP/ICMPv6 control packets.
+  - Added rate-limited `[SECUREPC-BLK:UNSOLICITED-IN]` logging for unicast unsolicited port probes (silently dropping broadcast/multicast discovery chatter), health check verification in `securepc doctor`, and non-destructive upgrade backfill in `install.sh`.
+
+---
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

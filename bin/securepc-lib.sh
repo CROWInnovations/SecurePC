@@ -12,7 +12,7 @@
 PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
 export PATH
 
-SECUREPC_VERSION="1.2.0"
+SECUREPC_VERSION="1.3.0"
 SECUREPC_INSTALL_ROOT="/usr/local/lib/securepc"
 SECUREPC_CONF_DIR="/etc/securepc"
 SECUREPC_VAR_LIB="/var/lib/securepc"
@@ -24,6 +24,11 @@ OUTBOUND_BLOCK_ACTION="reject"
 ENABLE_IPV6="1"
 BLOCK_DOH_DOT="1"
 BLOCK_PUBLIC_SSH="1"
+DEFAULT_DROP_INBOUND="1"
+INBOUND_LAN_TCP_PORTS="22,80,443"
+INBOUND_LAN_UDP_PORTS="443"
+INBOUND_PUBLIC_TCP_PORTS=""
+INBOUND_PUBLIC_UDP_PORTS=""
 ENFORCE_BROWSER_POLICIES="1"
 ENABLE_NFQUEUE_DPI="1"
 NFQUEUE_NUM="5353"
@@ -86,6 +91,11 @@ securepc_load_conf() {
             ENABLE_IPV6)               ENABLE_IPV6="${_val}" ;;
             BLOCK_DOH_DOT)             BLOCK_DOH_DOT="${_val}" ;;
             BLOCK_PUBLIC_SSH)          BLOCK_PUBLIC_SSH="${_val}" ;;
+            DEFAULT_DROP_INBOUND)      DEFAULT_DROP_INBOUND="${_val}" ;;
+            INBOUND_LAN_TCP_PORTS)     INBOUND_LAN_TCP_PORTS="${_val}" ;;
+            INBOUND_LAN_UDP_PORTS)     INBOUND_LAN_UDP_PORTS="${_val}" ;;
+            INBOUND_PUBLIC_TCP_PORTS)  INBOUND_PUBLIC_TCP_PORTS="${_val}" ;;
+            INBOUND_PUBLIC_UDP_PORTS)  INBOUND_PUBLIC_UDP_PORTS="${_val}" ;;
             ENFORCE_BROWSER_POLICIES)  ENFORCE_BROWSER_POLICIES="${_val}" ;;
             ENABLE_NFQUEUE_DPI)        ENABLE_NFQUEUE_DPI="${_val}" ;;
             NFQUEUE_NUM)               NFQUEUE_NUM="${_val}" ;;

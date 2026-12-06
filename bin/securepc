@@ -77,7 +77,8 @@ case "${cmd}" in
     status)
         ACTIVE_BE="$(securepc_get_active_backend)"
         echo "=== [1] SecurePC Services & Active Firewall Engine ==="
-        echo "  - Version:            v${SECUREPC_VERSION:-1.2.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        echo "  - Version:            v${SECUREPC_VERSION:-1.3.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        echo "  - Inbound Policy:     $( [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ] && echo "DEFAULT-DROP (LAN TCP: ${INBOUND_LAN_TCP_PORTS:-none} | LAN UDP: ${INBOUND_LAN_UDP_PORTS:-none} | Public: ${INBOUND_PUBLIC_TCP_PORTS:-none})" || echo "open-lan/public (threat regions dropped)" )"
         echo "  - Outbound Action:    ${OUTBOUND_BLOCK_ACTION}  |  Public SSH Block: $( [ "${BLOCK_PUBLIC_SSH:-1}" = "1" ] && echo "ENABLED" || echo "disabled" )  |  DoH/DoT Anti-Bypass: $( [ "${BLOCK_DOH_DOT}" = "1" ] && echo "ENABLED" || echo "disabled" )"
         if command -v systemctl >/dev/null 2>&1; then
             echo "  - Firewall Unit:      $(systemctl is-active securepc-firewall.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-firewall.service 2>/dev/null || echo disabled))"
@@ -155,10 +156,18 @@ case "${cmd}" in
             fail_chk "securepc-monitor.service is not running"
         fi
 
-        # 4. Active kernel firewall rules
+        # 4. Active kernel firewall rules & default-drop inbound posture
         ACTIVE_BE="$(securepc_get_active_backend)"
         if [ "${ACTIVE_BE}" = "nftables" ] && run_root nft list table inet securepc >/dev/null 2>&1; then
-            pass_chk "Kernel dual-stack nftables 'table inet securepc' loaded and enforcing"
+            if [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ]; then
+                if run_root nft list chain inet securepc input 2>/dev/null | grep -q 'policy drop;'; then
+                    pass_chk "Kernel dual-stack nftables 'table inet securepc' active (inbound policy drop + unused ports blocked)"
+                else
+                    fail_chk "Kernel nftables 'chain input' is missing default-drop policy (run 'sudo securepc reload')"
+                fi
+            else
+                pass_chk "Kernel dual-stack nftables 'table inet securepc' loaded and enforcing"
+            fi
         elif [ "${ACTIVE_BE}" = "iptables" ] && run_root iptables -C OUTPUT -j SECUREPC_OUT 2>/dev/null; then
             pass_chk "Kernel iptables/ip6tables SECUREPC chains hooked and enforcing"
         else
@@ -400,7 +409,7 @@ case "${cmd}" in
         ;;
 
     version|-v|--version|-V)
-        echo "SecurePC v${SECUREPC_VERSION:-1.2.0}"
+        echo "SecurePC v${SECUREPC_VERSION:-1.3.0}"
         exit 0
         ;;
 

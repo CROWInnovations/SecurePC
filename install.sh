@@ -257,6 +257,18 @@ if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*BLOCK_PUBLIC_S
 BLOCK_PUBLIC_SSH="1"
 EOF
 fi
+if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*DEFAULT_DROP_INBOUND=' "${CONF_DIR}/securepc.conf" 2>/dev/null; then
+    cat <<'EOF' >> "${CONF_DIR}/securepc.conf"
+
+# Default-drop all unsolicited inbound connections and block unused ports by
+# default (1 = enforce default-drop inbound policy, 0 = only drop blocked regions).
+DEFAULT_DROP_INBOUND="1"
+INBOUND_LAN_TCP_PORTS="22,80,443"
+INBOUND_LAN_UDP_PORTS="443"
+INBOUND_PUBLIC_TCP_PORTS=""
+INBOUND_PUBLIC_UDP_PORTS=""
+EOF
+fi
 
 if [ -n "${BACKEND_OPT}" ]; then
     sed -i "s/^FIREWALL_BACKEND=.*/FIREWALL_BACKEND=\"${BACKEND_OPT}\"/" "${CONF_DIR}/securepc.conf"
