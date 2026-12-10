@@ -120,6 +120,17 @@ def run_admin_action(action: str, args: list[str]) -> dict[str, Any]:
 
 def load_or_create_token(token_file: str) -> str:
     os.makedirs(os.path.dirname(token_file), mode=0o700, exist_ok=True)
+    if os.path.isfile(token_file) and not os.path.islink(token_file):
+        try:
+            st = os.stat(token_file)
+            if st.st_uid == os.geteuid():
+                with open(token_file, "r", encoding="utf-8") as rf:
+                    existing = rf.read().strip()
+                if len(existing) >= 32 and all(c.isalnum() or c in "-_" for c in existing):
+                    os.chmod(token_file, 0o600)
+                    return existing
+        except Exception:
+            pass
     tok = secrets.token_urlsafe(32)
     fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -202,7 +213,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             try:
                 c.load(cookie_hdr)
                 if "spc_token" in c and secrets.compare_digest(c["spc_token"].value, self.server.auth_token):
-                    return True, False, False
+                    need_csrf_sync = ("spc_csrf" not in c) or (not secrets.compare_digest(c["spc_csrf"].value, self.server.csrf_token))
+                    return True, need_csrf_sync, False
             except Exception:
                 pass
         return False, False, False

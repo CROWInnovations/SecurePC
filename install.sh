@@ -659,6 +659,18 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl restart securepc-monitor.service
     systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
+
+    # Hot-restart user's active localhost console server on the same port & token so new web routes/icons take effect immediately
+    if [ -n "${TARGET_USER}" ] && pgrep -u "${TARGET_USER}" -f "securepc-console\.py" >/dev/null 2>&1; then
+        _T_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6 || true)"
+        _C_PORT="18443"
+        if [ -n "${_T_HOME}" ] && [ -f "${_T_HOME}/.cache/securepc/console.port" ]; then
+            _C_PORT="$(tr -d '[:space:]' < "${_T_HOME}/.cache/securepc/console.port" || echo 18443)"
+        fi
+        pkill -u "${TARGET_USER}" -f "securepc-console\.py" 2>/dev/null || true
+        sleep 0.3
+        sudo -u "${TARGET_USER}" -H nohup /usr/bin/python3 -I "${DEST_BIN_DIR}/securepc-console.py" --port "${_C_PORT}" >/dev/null 2>&1 &
+    fi
     _w=0
     while [ "${_w}" -lt 30 ]; do
         [ -S /run/securepc/control.sock ] && break
