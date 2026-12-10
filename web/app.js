@@ -191,6 +191,36 @@
   $("topShield")?.addEventListener("click", jumpToActiveFirewallAlerts);
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
+  const BOOT_UI_VERSION = "2.3.4";
+  let updateInProgress = false;
+  let reloadScheduled = false;
+
+  function triggerConsoleAutoReload(newVer) {
+    if (reloadScheduled) return;
+    reloadScheduled = true;
+    try { sessionStorage.setItem("spc_reloaded_ver", String(newVer || BOOT_UI_VERSION)); } catch (_) {}
+    if ($("updStatusBadge")) {
+      $("updStatusBadge").textContent = `INSTALLED v${newVer} — RELOADING…`;
+      $("updStatusBadge").className = "badge b-allowed";
+    }
+    if ($("updComparison")) {
+      $("updComparison").innerHTML = `<span class="emerald">SecurePC <b>v${esc(newVer)}</b> is installed and active — auto-reloading Console dashboard…</span>`;
+    }
+    toast(`SecurePC v${newVer} installed — reloading Console dashboard…`);
+    const targetHash = location.hash || (state.activeTab ? `#${state.activeTab}` : "#about");
+    setTimeout(async () => {
+      // Wait for post-install console HTTP hot-swap (if any) to finish binding
+      for (let i = 0; i < 12; i++) {
+        try {
+          const r = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+          if (r.ok) break;
+        } catch (_) {}
+        await new Promise((res) => setTimeout(res, 500));
+      }
+      window.location.replace(`/?v=${encodeURIComponent(newVer)}-${Date.now()}${targetHash}`);
+    }, 900);
+  }
+
   // Render Topbar + 6 KPI Cards + Footer
   function renderStatus(st) {
     if (!st) return;
@@ -198,7 +228,16 @@
     const dbc = st.db_counts || {};
     const pqc = st.pqc_vault || {};
 
-    $("verBadge").textContent = "v" + (st.version || "2.3.3");
+    const liveVer = String(st.version || BOOT_UI_VERSION);
+    $("verBadge").textContent = "v" + liveVer;
+    // If daemon reports a newly installed version different from the loaded UI bundle, auto-reload Console once!
+    if (!updateInProgress && !reloadScheduled && st.version && liveVer !== BOOT_UI_VERSION) {
+      let lastRel = "";
+      try { lastRel = sessionStorage.getItem("spc_reloaded_ver") || ""; } catch (_) {}
+      if (lastRel !== liveVer) {
+        triggerConsoleAutoReload(liveVer);
+      }
+    }
     $("chipRates").textContent = `↓ ${fmtBytes(st.rx_bps)} ↑ ${fmtBytes(st.tx_bps)}`;
 
     const outBlk = Number(st.unread_outbound_blocks || 0);
@@ -1878,7 +1917,7 @@
 
   function renderAboutSystemMeta(st) {
     if (!st) return;
-    const v = "v" + (st.version || "2.3.3");
+    const v = "v" + (st.version || BOOT_UI_VERSION);
     if ($("aboutInstalledVer")) $("aboutInstalledVer").textContent = v;
     if ($("updLocalVer")) $("updLocalVer").textContent = v;
 
@@ -2120,29 +2159,62 @@
   async function pullUpdateFromGithub(force = false) {
     const label = force ? "Pull & reinstall SecurePC directly from https://github.com/CROWInnovations/SecurePC via Polkit?" : "Pull & install the newer SecurePC release from https://github.com/CROWInnovations/SecurePC via Polkit? Existing /etc/securepc configs, PQC keys, and logs are preserved.";
     if (!confirm(label)) return;
+    const targetVer = ($("updRemoteVer")?.textContent || "").replace(/^v/i, "").trim();
+    const startVer = String((state.status && state.status.version) || BOOT_UI_VERSION);
+    updateInProgress = true;
     $("updStatusBadge").textContent = "PULLING FROM GITHUB…";
     $("updStatusBadge").className = "badge b-flagged";
     $("updComparison").innerHTML = `<span class="amber">Downloading &amp; installing latest release from <b>github.com/CROWInnovations/SecurePC</b>…</span>`;
     $("btnInstallUpdate").disabled = true;
     $("btnForceUpdate").disabled = true;
+
+    // Parallel live status watcher: detects immediately when daemon restarts onto targetVer
+    // even while post-install doctor check or console hot-swap is completing!
+    const watchTimer = setInterval(async () => {
+      try {
+        const r = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+        if (!r.ok) return;
+        const j = await r.json();
+        const v = j && j.ok && j.data && j.data.version ? String(j.data.version) : "";
+        if (v && ((targetVer && v === targetVer && v !== startVer) || (!force && v !== startVer))) {
+          clearInterval(watchTimer);
+          updateInProgress = false;
+          triggerConsoleAutoReload(v);
+        }
+      } catch (_) {}
+    }, 1500);
+
     try {
       const res = await apiAction(force ? "update-force" : "update", []);
-      // Wait briefly for detached post-install console hot-restart to complete
-      await new Promise((r) => setTimeout(r, res.network_restart ? 2200 : 1800));
-      for (let attempt = 0; attempt < 6; attempt++) {
-        try {
-          await refreshAboutTelemetry(false);
-          await checkGithubUpdates(true);
-          break;
-        } catch (_) {
-          await new Promise((r) => setTimeout(r, 700));
-        }
-      }
+      clearInterval(watchTimer);
+      if (reloadScheduled) return;
+      // Wait past the 2.5s post-install detached console hot-swap window
       if (res.ok || res.network_restart) {
-        toast("Update complete — reloading Console assets…");
-        setTimeout(() => window.location.reload(), 900);
+        $("updStatusBadge").textContent = "FINALIZING & RELOADING…";
+        $("updStatusBadge").className = "badge b-allowed";
+        $("updComparison").innerHTML = `<span class="emerald">Install finished — waiting for Console hot-swap and reloading…</span>`;
+        await new Promise((r) => setTimeout(r, 3100));
+        let finalVer = targetVer || startVer;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          try {
+            const stRes = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+            if (stRes.ok) {
+              const sj = await stRes.json();
+              if (sj && sj.ok && sj.data && sj.data.version) finalVer = String(sj.data.version);
+              break;
+            }
+          } catch (_) {}
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        updateInProgress = false;
+        triggerConsoleAutoReload(finalVer);
+      } else {
+        updateInProgress = false;
+        await checkGithubUpdates(true);
       }
     } finally {
+      clearInterval(watchTimer);
+      updateInProgress = false;
       $("btnForceUpdate").disabled = false;
     }
   }

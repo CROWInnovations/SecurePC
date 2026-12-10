@@ -688,10 +688,20 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
 
-    # Hot-restart active user tray & console processes cleanly:
-    # - Tray & X11 _NET_WM_ICON update immediately.
-    # - Console HTTP server swaps 1.2s AFTER install.sh returns so in-app Polkit HTTP responses complete cleanly first!
-    /usr/bin/python3 -I - <<'PY_HOT' || true
+    _w=0
+    while [ "${_w}" -lt 30 ]; do
+        [ -S /run/securepc/control.sock ] && break
+        sleep 0.2
+        _w=$((_w + 1))
+    done
+    sleep 0.5
+    echo ""
+    /usr/local/bin/securepc doctor || true
+
+    # Hot-restart active user tray & console processes AFTER doctor completes right as install.sh exits:
+    # - Tray & X11 _NET_WM_ICON update immediately (with stdin/stdout/stderr=DEVNULL & close_fds=True so pipes close).
+    # - Console HTTP server swaps 2.5s AFTER install.sh exits 0 so POST /api/v1/action returns HTTP 200 OK cleanly first!
+    /usr/bin/python3 -I - <<'PY_HOT' >/dev/null 2>&1 || true
 import os, pwd, signal, subprocess, time
 
 DEST_BIN = "/usr/local/lib/securepc/bin"
@@ -725,8 +735,10 @@ def spawn_as_user(pw, argv, extra_env=None):
         argv,
         env=env,
         cwd=pw.pw_dir,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        close_fds=True,
         start_new_session=True,
         preexec_fn=_demote,
     )
@@ -753,7 +765,7 @@ for entry in os.listdir("/proc"):
         penv = read_proc_env(pid)
         tray_sessions.setdefault(st.st_uid, {"pids": [], "env": penv})["pids"].append(pid)
 
-# 1. Restart running securepc-tray.py instances immediately (dropped directly to user UID, no lingering root sudo wrapper)
+# 1. Restart running securepc-tray.py instances immediately (dropped directly to user UID)
 for uid, info in tray_sessions.items():
     try:
         pw = pwd.getpwuid(uid)
@@ -775,7 +787,7 @@ for uid, info in tray_sessions.items():
         except Exception:
             pass
 
-# 2. Schedule detached 1.2s delayed swap of securepc-console.py so POST /api/v1/action returns HTTP 200 OK first!
+# 2. Schedule detached 2.5s post-exit swap of securepc-console.py so HTTP 200 OK reaches browser first!
 for uid, pids in console_owners.items():
     try:
         pw = pwd.getpwuid(uid)
@@ -793,23 +805,14 @@ for uid, pids in console_owners.items():
     pid_list_repr = repr(pids)
     delayed_code = (
         f"import os, signal, subprocess, time; "
-        f"time.sleep(1.2); "
+        f"time.sleep(2.5); "
         f"[os.kill(p, signal.SIGTERM) for p in {pid_list_repr} if os.path.exists(f'/proc/{{p}}')]; "
         f"time.sleep(0.35); "
         f"subprocess.Popen(['/usr/bin/python3', '-I', {os.path.join(DEST_BIN, 'securepc-console.py')!r}, '--port', {port!r}], "
-        f"stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+        f"stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)"
     )
     spawn_as_user(pw, ["/usr/bin/python3", "-I", "-c", delayed_code])
 PY_HOT
-    _w=0
-    while [ "${_w}" -lt 30 ]; do
-        [ -S /run/securepc/control.sock ] && break
-        sleep 0.2
-        _w=$((_w + 1))
-    done
-    sleep 0.5
-    echo ""
-    /usr/local/bin/securepc doctor || true
 else
     "${DEST_BIN_DIR}/enable-securepc-firewall.sh"
 fi

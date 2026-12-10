@@ -100,8 +100,9 @@ def run_admin_action(action: str, args: list[str]) -> dict[str, Any]:
             cmd = ["pkexec"] + cmd
         else:
             return {"ok": False, "error": "Polkit (pkexec) not available; run via sudo securepc CLI."}
+    timeout_s = 180 if action in ("update", "update-force") else 60
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         if res.returncode == 0:
             out = res.stdout.strip()
             try:
@@ -256,7 +257,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", (ctype or "application/octet-stream") + ("; charset=utf-8" if (ctype or "").startswith(("text/", "application/javascript")) else ""))
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; script-src 'self'")
@@ -268,7 +269,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def _stream_sse(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()

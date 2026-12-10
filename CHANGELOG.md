@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.4] - 2026-12-10
+
+### Fixed
+- **Automatic Live-Version Console Auto-Reload & Post-Doctor Hot-Swap Ordering (`install.sh`, `web/app.js`, `bin/securepc-console.py`)**:
+  - Moved the detached `securepc-console.py` hot-swap in `install.sh` to execute **after** `securepc doctor` completes (with `close_fds=True`, `DEVNULL` stdio, and a `2.5s` post-exit delay) so `POST /api/v1/action` (`update`) never gets interrupted while `securepc doctor` verifies large SQLCipher hash chains (`85,000+` events).
+  - Added automatic live-version mismatch detection in `renderStatus()` plus a `1.5s` `/api/v1/status` watcher in `pullUpdateFromGithub()` and `Cache-Control: no-store` static headers so an open Console window automatically reloads onto the newly installed version whether upgraded in-app or from the CLI.
+
+---
+
 ## [2.3.3] - 2026-12-10
 
 ### Fixed
