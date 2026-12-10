@@ -4,18 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SecurePC — Linux Kernel Firewall, Local Network &amp; PQC Forensic Console</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="/shield-icon-64.png" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/shield-icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/shield-icon.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <!-- TOP COMPACT STATUS HEADER -->
   <header class="topbar">
     <div class="topbar-left">
-      <svg class="shield-svg" id="topShield" viewBox="0 0 32 32" aria-hidden="true">
-        <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
-        <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
-      </svg>
+      <img class="shield-svg shield-img" id="topShield" src="/shield-icon-64.png" width="28" height="28" alt="SecurePC Shield" />
       <span class="brand-name">SECUREPC</span>
-      <span class="brand-ver" id="verBadge">v2.3.0</span>
+      <span class="brand-ver" id="verBadge">v2.3.1</span>
       <span class="chip chip-emerald" id="chipService">SERVICE ON</span>
       <span class="chip chip-neutral" id="chipNic">NIC · detecting…</span>
       <span class="chip chip-cyan" id="chipRates">↓ 0 B/s ↑ 0 B/s</span>
@@ -866,12 +867,9 @@
             <span class="about-pill pill-emerald">100% LOCAL OFFLINE</span>
           </div>
           <div class="about-brand-line">
-            <svg class="shield-svg" viewBox="0 0 32 32" aria-hidden="true">
-              <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
-              <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
-            </svg>
+            <img class="shield-svg shield-img shield-img-lg" src="/shield-icon-64.png" width="32" height="32" alt="SecurePC Shield" />
             <span class="about-title-main">Linux<b class="emerald">SecurePC</b></span>
-            <span class="badge b-allowed" id="aboutInstalledVer">v2.3.0</span>
+            <span class="badge b-allowed" id="aboutInstalledVer">v2.3.1</span>
             <span class="muted mono" style="font-size:11px">by CROW Innovations</span>
           </div>
           <div class="about-subtitle emerald">Autonomous Kernel Firewall, Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
@@ -941,7 +939,7 @@
         <div class="about-release-strip">
           <div class="about-release-info">
             <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
-            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v2.3.0</b></span>
+            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v2.3.1</b></span>
             <span class="muted">·</span>
             <span class="mono">GitHub: <b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></span>
             <span class="muted">·</span>

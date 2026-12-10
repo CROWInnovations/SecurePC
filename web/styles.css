@@ -80,13 +80,25 @@ html, body {
   gap: 7px;
   flex-wrap: wrap;
 }
-.shield-svg { width: 24px; height: 24px; flex-shrink: 0; }
+.shield-svg { width: 26px; height: 26px; flex-shrink: 0; }
+.shield-img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.35));
+  transition: filter 0.2s ease, transform 0.15s ease;
+}
+.shield-img-lg { width: 34px; height: 34px; }
 .shield-bg { fill: #09101a; stroke: var(--emerald); stroke-width: 2.4; stroke-linejoin: round; }
 .shield-inner { fill: var(--emerald); opacity: 0.92; }
 .shield-svg.state-crimson .shield-bg { stroke: var(--crimson-bright); fill: #260a12; }
 .shield-svg.state-crimson .shield-inner { fill: var(--crimson-bright); }
 .shield-svg.state-amber .shield-bg { stroke: var(--amber-bright); fill: #261707; }
 .shield-svg.state-amber .shield-inner { fill: var(--amber-bright); }
+.shield-img.state-crimson { filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.85)); }
+.shield-img.state-amber { filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.85)); }
 
 .brand-name { font-weight: 800; font-size: 14px; letter-spacing: 1px; color: var(--text-primary); }
 .brand-ver { font-family: var(--font-mono); font-size: 11px; color: var(--emerald); }

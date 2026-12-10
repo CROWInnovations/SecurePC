@@ -179,6 +179,8 @@ for hook in \
     /etc/profile.d/securepc.sh \
     /etc/profile.d/securepc-banner.sh \
     /usr/share/polkit-1/actions/com.crowinnovations.securepc.policy \
+    /usr/share/applications/securepc-console.desktop \
+    /usr/share/pixmaps/securepc.png \
     "${TARGET_HOME:+${TARGET_HOME}/.config/autostart/securepc-tray.desktop}" \
     /etc/update-motd.d/99-securepc-alerts; do
     if [ -e "${hook}" ] || [ -L "${hook}" ]; then

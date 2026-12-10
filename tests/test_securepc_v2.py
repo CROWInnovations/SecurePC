@@ -232,8 +232,16 @@ class TestSecurePCv2(unittest.TestCase):
                 self.assertEqual(c.getresponse().status, 403)
                 c.close()
 
-                # 4. Valid authenticated API endpoints -> 200
+                # 4. Valid authenticated API endpoints & brand shield icon assets -> 200
                 hdrs = {"X-SecurePC-Token": token}
+                for icon_path in ("/favicon.ico", "/shield-icon.png", "/shield-icon-64.png"):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    c.request("GET", icon_path)
+                    r_ic = c.getresponse()
+                    b_ic = r_ic.read()
+                    self.assertEqual(r_ic.status, 200, f"{icon_path} failed")
+                    self.assertGreater(len(b_ic), 500)
+                    c.close()
                 for path in ("/", "/styles.css", "/app.js", "/api/v1/status", "/api/v1/live", "/api/v1/lan", "/api/v1/events", "/api/v1/countries", "/api/v1/db_verify", "/api/v1/privesc", "/api/v1/privesc?signed=1", "/api/v1/hardening", "/api/v1/hardening?signed=1", "/api/v1/twin", f"/api/v1/forensics?pid={os.getpid()}"):
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                     c.request("GET", path, headers=hdrs)

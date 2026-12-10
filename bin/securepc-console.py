@@ -297,13 +297,20 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
 
         parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        # Serve non-sensitive static brand shield icons even before cookie bootstrap so
+        # Chromium --app= window frames, OS panels, and browser tabs always show the shield icon
+        if path in ("/favicon.ico", "/shield-icon.png", "/shield-icon-64.png"):
+            self._send_file(path.lstrip("/"), set_cookie=False)
+            return
+
         qp = urllib.parse.parse_qs(parsed.query)
         authed, set_ck, _ = self._check_auth(qp)
         if not authed:
             self._send_json(401, {"ok": False, "error": "Unauthorized — launch via 'securepc console' or system tray."})
             return
 
-        path = parsed.path
         if path in ("/", "/index.html"):
             if set_ck and ("boot" in qp):
                 # Consume single-use bootstrap nonce and redirect cleanly to '/' with HttpOnly cookies

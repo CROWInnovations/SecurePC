@@ -224,10 +224,29 @@ for f in \
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
 if [ -d "${SRC_WEB_DIR}" ]; then
-    for wf in index.html styles.css app.js; do
+    for wf in index.html styles.css app.js shield-icon.png shield-icon-64.png favicon.ico; do
         [ -f "${SRC_WEB_DIR}/${wf}" ] && install -o root -g root -m 0644 "${SRC_WEB_DIR}/${wf}" "${DEST_WEB_DIR}/${wf}"
     done
     [ -f "${SCRIPT_DIR}/securepc_banner.jpg" ] && install -o root -g root -m 0644 "${SCRIPT_DIR}/securepc_banner.jpg" "${DEST_WEB_DIR}/banner.jpg"
+    if [ -f "${SRC_WEB_DIR}/shield-icon.png" ] && [ -d /usr/share/pixmaps ]; then
+        install -o root -g root -m 0644 "${SRC_WEB_DIR}/shield-icon.png" /usr/share/pixmaps/securepc.png
+    fi
+fi
+if [ -d /usr/share/applications ]; then
+    cat <<EOF > /usr/share/applications/securepc-console.desktop
+[Desktop Entry]
+Type=Application
+Name=SecurePC Console
+GenericName=Firewall & Post-Quantum Forensic Dashboard
+Comment=Launch the offline localhost SecurePC Firewall, Network Telemetry & Forensic Dashboard
+Exec=/usr/local/bin/securepc console
+Icon=${DEST_WEB_DIR}/shield-icon.png
+Terminal=false
+Categories=System;Security;Monitor;Network;
+Keywords=firewall;nftables;security;forensics;pqc;securepc;
+StartupNotify=true
+EOF
+    chmod 0644 /usr/share/applications/securepc-console.desktop
 fi
 if [ -d /usr/share/polkit-1/actions ] && [ -f "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" ]; then
     install -o root -g root -m 0644 "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" /usr/share/polkit-1/actions/com.crowinnovations.securepc.policy
@@ -467,6 +486,7 @@ Type=Application
 Name=SecurePC Firewall Login Alert
 Comment=Notifies user of blocked traffic (Public SSH, CN, RU, IR, Middle East, DoH) and flagged Non-US destinations
 Exec=${DEST_BIN_DIR}/securepc-gui-notify.sh
+Icon=${DEST_WEB_DIR}/shield-icon.png
 Terminal=false
 Hidden=false
 X-GNOME-Autostart-enabled=true
@@ -478,6 +498,7 @@ Type=Application
 Name=SecurePC System Tray Shield
 Comment=Live SecurePC firewall shield in the system tray with offline forensic console launcher
 Exec=/usr/bin/python3 ${DEST_BIN_DIR}/securepc-tray.py
+Icon=${DEST_WEB_DIR}/shield-icon.png
 Terminal=false
 Hidden=false
 X-GNOME-Autostart-enabled=true

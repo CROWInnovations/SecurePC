@@ -68,9 +68,50 @@ def _fmt_bps(bps: int) -> str:
     return f"{n} B/s"
 
 
+def _find_banner_shield_png() -> str:
+    for cand in (
+        "/usr/local/lib/securepc/web/shield-icon-64.png",
+        os.path.join(os.path.dirname(SCRIPT_DIR), "web", "shield-icon-64.png"),
+        "/usr/share/pixmaps/securepc.png",
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
 def _ensure_shield_icons() -> None:
-    """Generate crisp WinSecurePC-style vector shield icons for each visual state."""
+    """Generate tray shield icons derived from the official SecurePC banner shield (with vector fallback)."""
     os.makedirs(ICON_DIR, mode=0o700, exist_ok=True)
+    src_png = _find_banner_shield_png()
+    if src_png:
+        try:
+            Gtk.Window.set_default_icon_from_file(src_png)
+        except Exception:
+            pass
+        try:
+            import base64
+            with open(src_png, "rb") as bf:
+                b64 = base64.b64encode(bf.read()).decode("ascii")
+            badges = {
+                "securepc-enforcing": "",
+                "securepc-outbound-alert": '<circle cx="25" cy="25" r="5.5" fill="#ff4c6a" stroke="#080c12" stroke-width="1.6"/>',
+                "securepc-outbound-flash": '<circle cx="25" cy="25" r="6.2" fill="#ffffff" stroke="#ff4c6a" stroke-width="2.0"/>',
+                "securepc-inbound-alert": '<circle cx="25" cy="25" r="5.5" fill="#fab010" stroke="#080c12" stroke-width="1.6"/>',
+                "securepc-offline": '<circle cx="25" cy="25" r="5.5" fill="#ef4444" stroke="#080c12" stroke-width="1.6"/>',
+            }
+            for name, badge_svg in badges.items():
+                svg = (
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+                    f'<image href="data:image/png;base64,{b64}" x="1" y="1" width="30" height="30"/>'
+                    f"{badge_svg}"
+                    "</svg>\n"
+                )
+                with open(os.path.join(ICON_DIR, f"{name}.svg"), "w", encoding="utf-8") as f:
+                    f.write(svg)
+            return
+        except Exception:
+            pass
+
     palettes = {
         "securepc-enforcing": ("#080e16", "#00e070", "#4af29e"),
         "securepc-outbound-alert": ("#2a0a12", "#ff4c6a", "#ffbec8"),

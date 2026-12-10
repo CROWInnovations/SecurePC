@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.1] - 2026-12-10
+
+### Changed
+- **Official Banner Shield Icon Across Console Dashboard, App Window, Tray & Desktop Launcher (`web/shield-icon.png`, `web/shield-icon-64.png`, `web/favicon.ico`, `web/index.html`, `web/styles.css`, `bin/securepc-console.py`, `bin/securepc-tray.py`, `install.sh`)**:
+  - Extracted the metallic cyber-shield emblem from `securepc_banner.jpg` with 4× supersampled alpha matting into high-DPI `256×256` & `64×64` transparent RGBA PNGs and a multi-resolution (`16`/`32`/`48`/`64`) `favicon.ico`.
+  - Updated the SecurePC Console dashboard topbar (`#topShield` with dynamic emerald/amber/crimson glow states), **About** page brand header, browser tab & Chromium `--app=` window/panel icon (`<link rel="icon">` + pre-auth `/favicon.ico` route), GTK3 system tray shield (`securepc-tray.py`), and desktop application launcher (`/usr/share/applications/securepc-console.desktop` + `/usr/share/pixmaps/securepc.png`).
+
+---
+
 ## [2.3.0] - 2026-12-10
 
 ### Added
