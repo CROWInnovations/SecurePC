@@ -311,9 +311,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        # Serve non-sensitive static brand shield icons even before cookie bootstrap so
+        # Serve non-sensitive static brand shield icons & web app manifest even before cookie bootstrap so
         # Chromium --app= window frames, OS panels, and browser tabs always show the shield icon
-        if path in ("/favicon.ico", "/shield-icon.png", "/shield-icon-64.png"):
+        if path in ("/favicon.ico", "/shield-icon.png", "/shield-icon-64.png", "/manifest.webmanifest"):
             self._send_file(path.lstrip("/"), set_cookie=False)
             return
 

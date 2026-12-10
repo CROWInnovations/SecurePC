@@ -80,7 +80,7 @@ def _find_banner_shield_png() -> str:
 
 
 def _ensure_shield_icons() -> None:
-    """Generate tray shield icons derived from the official SecurePC banner shield (with vector fallback)."""
+    """Generate crisp PNG tray shield icons from the official SecurePC banner shield (with vector fallback)."""
     os.makedirs(ICON_DIR, mode=0o700, exist_ok=True)
     src_png = _find_banner_shield_png()
     if src_png:
@@ -89,25 +89,32 @@ def _ensure_shield_icons() -> None:
         except Exception:
             pass
         try:
-            import base64
-            with open(src_png, "rb") as bf:
-                b64 = base64.b64encode(bf.read()).decode("ascii")
+            from PIL import Image, ImageDraw
+
+            # Remove legacy .svg files in ICON_DIR so AyatanaAppIndicator3 / GdkPixbuf loads the real RGBA .png icons
+            for old_fn in os.listdir(ICON_DIR):
+                if old_fn.startswith("securepc-") and old_fn.endswith(".svg"):
+                    try:
+                        os.unlink(os.path.join(ICON_DIR, old_fn))
+                    except OSError:
+                        pass
+
+            base = Image.open(src_png).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
             badges = {
-                "securepc-enforcing": "",
-                "securepc-outbound-alert": '<circle cx="25" cy="25" r="5.5" fill="#ff4c6a" stroke="#080c12" stroke-width="1.6"/>',
-                "securepc-outbound-flash": '<circle cx="25" cy="25" r="6.2" fill="#ffffff" stroke="#ff4c6a" stroke-width="2.0"/>',
-                "securepc-inbound-alert": '<circle cx="25" cy="25" r="5.5" fill="#fab010" stroke="#080c12" stroke-width="1.6"/>',
-                "securepc-offline": '<circle cx="25" cy="25" r="5.5" fill="#ef4444" stroke="#080c12" stroke-width="1.6"/>',
+                "securepc-enforcing": None,
+                "securepc-outbound-alert": ((255, 76, 106, 255), (8, 12, 18, 255)),
+                "securepc-outbound-flash": ((255, 255, 255, 255), (255, 76, 106, 255)),
+                "securepc-inbound-alert": ((250, 176, 16, 255), (8, 12, 18, 255)),
+                "securepc-offline": ((239, 68, 68, 255), (8, 12, 18, 255)),
             }
-            for name, badge_svg in badges.items():
-                svg = (
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
-                    f'<image href="data:image/png;base64,{b64}" x="1" y="1" width="30" height="30"/>'
-                    f"{badge_svg}"
-                    "</svg>\n"
-                )
-                with open(os.path.join(ICON_DIR, f"{name}.svg"), "w", encoding="utf-8") as f:
-                    f.write(svg)
+            for name, cols in badges.items():
+                im = base.copy()
+                if cols is not None:
+                    fill_c, rim_c = cols
+                    d = ImageDraw.Draw(im)
+                    d.ellipse([40, 40, 62, 62], fill=rim_c)
+                    d.ellipse([43, 43, 59, 59], fill=fill_c)
+                im.save(os.path.join(ICON_DIR, f"{name}.png"), format="PNG")
             return
         except Exception:
             pass
@@ -178,6 +185,22 @@ def _ensure_console_url(tab_hash: str = "") -> str:
     return ""
 
 
+def _pulse_x11_window_icon() -> None:
+    x11_helper = (
+        "/usr/local/lib/securepc/bin/securepc_x11_icon.py"
+        if os.path.isfile("/usr/local/lib/securepc/bin/securepc_x11_icon.py")
+        else os.path.join(SCRIPT_DIR, "securepc_x11_icon.py")
+    )
+    if not os.path.isfile(x11_helper):
+        return
+    for delay in (0.6, 1.4, 2.6, 4.2):
+        time.sleep(delay)
+        try:
+            subprocess.run([sys.executable, "-I", x11_helper], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except Exception:
+            pass
+
+
 def _open_console(tab_hash: str = "") -> None:
     url = _ensure_console_url(tab_hash)
     if not url:
@@ -188,16 +211,24 @@ def _open_console(tab_hash: str = "") -> None:
         if bpath:
             try:
                 subprocess.Popen(
-                    [bpath, f"--app={url}", "--window-size=1520,920", "--disable-gpu-compositing"],
+                    [
+                        bpath,
+                        f"--app={url}",
+                        "--class=SecurePC",
+                        "--window-size=1520,920",
+                        "--disable-gpu-compositing",
+                    ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
+                threading.Thread(target=_pulse_x11_window_icon, daemon=True).start()
                 return
             except Exception:
                 pass
     try:
         webbrowser.open(url)
+        threading.Thread(target=_pulse_x11_window_icon, daemon=True).start()
     except Exception:
         pass
 
@@ -282,7 +313,10 @@ class SecurePCTrayApp:
             self.indicator.set_title("SecurePC Firewall & Forensics")
         else:
             self.status_icon = Gtk.StatusIcon()
-            self.status_icon.set_from_file(os.path.join(ICON_DIR, "securepc-enforcing.svg"))
+            p_en = os.path.join(ICON_DIR, "securepc-enforcing.png")
+            if not os.path.isfile(p_en):
+                p_en = os.path.join(ICON_DIR, "securepc-enforcing.svg")
+            self.status_icon.set_from_file(p_en)
             self.status_icon.set_tooltip_text("SecurePC Firewall & Forensics")
             self.status_icon.connect("popup-menu", self._popup_legacy)
             self.status_icon.connect("activate", lambda *_: threading.Thread(target=_open_console, args=("live",), daemon=True).start())
@@ -299,7 +333,9 @@ class SecurePCTrayApp:
             if label:
                 self.indicator.set_label(label, "")
         else:
-            p = os.path.join(ICON_DIR, f"{icon_name}.svg")
+            p = os.path.join(ICON_DIR, f"{icon_name}.png")
+            if not os.path.isfile(p):
+                p = os.path.join(ICON_DIR, f"{icon_name}.svg")
             if os.path.isfile(p):
                 self.status_icon.set_from_file(p)
             if label:
@@ -430,6 +466,12 @@ class SecurePCTrayApp:
 
 
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--open", "open"):
+        tab = sys.argv[2] if len(sys.argv) >= 3 else "live"
+        _open_console(tab)
+        # Stay alive briefly so background X11 _NET_WM_ICON pulse completes
+        time.sleep(5.0)
+        return 0
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         sys.stderr.write("No graphical session detected (DISPLAY/WAYLAND_DISPLAY unset).\n")
         return 1

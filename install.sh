@@ -98,7 +98,16 @@ if [ -f "${SRC_BIN_DIR}/securepc-banner.sh" ]; then
     echo ""
 fi
 
-TARGET_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "")}"
+TARGET_USER="${SUDO_USER:-}"
+if [ -z "${TARGET_USER}" ] && [ -n "${PKEXEC_UID:-}" ] && [ "${PKEXEC_UID}" != "0" ]; then
+    TARGET_USER="$(getent passwd "${PKEXEC_UID}" | cut -d: -f1 || true)"
+fi
+if [ -z "${TARGET_USER}" ]; then
+    TARGET_USER="$(logname 2>/dev/null || echo "")"
+fi
+if [ -z "${TARGET_USER}" ] || [ "${TARGET_USER}" = "root" ]; then
+    TARGET_USER="$(ps -eo user=,args= 2>/dev/null | awk '/securepc-(tray|console)\.py/ && $1 != "root" {print $1; exit}' || true)"
+fi
 if [ "${TARGET_USER}" = "root" ]; then
     TARGET_USER=""
 fi
@@ -214,6 +223,7 @@ for f in \
     securepc_forensics.py \
     securepc_privesc_scanner.py \
     securepc_ipc.py \
+    securepc_x11_icon.py \
     securepc-console.py \
     securepc-tray.py \
     securepc-admin-helper \
@@ -224,12 +234,29 @@ for f in \
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
 if [ -d "${SRC_WEB_DIR}" ]; then
-    for wf in index.html styles.css app.js shield-icon.png shield-icon-64.png favicon.ico; do
+    for wf in index.html styles.css app.js shield-icon.png shield-icon-64.png favicon.ico manifest.webmanifest; do
         [ -f "${SRC_WEB_DIR}/${wf}" ] && install -o root -g root -m 0644 "${SRC_WEB_DIR}/${wf}" "${DEST_WEB_DIR}/${wf}"
     done
     [ -f "${SCRIPT_DIR}/securepc_banner.jpg" ] && install -o root -g root -m 0644 "${SCRIPT_DIR}/securepc_banner.jpg" "${DEST_WEB_DIR}/banner.jpg"
-    if [ -f "${SRC_WEB_DIR}/shield-icon.png" ] && [ -d /usr/share/pixmaps ]; then
-        install -o root -g root -m 0644 "${SRC_WEB_DIR}/shield-icon.png" /usr/share/pixmaps/securepc.png
+    if [ -f "${SRC_WEB_DIR}/shield-icon.png" ]; then
+        if [ -d /usr/share/pixmaps ]; then
+            install -o root -g root -m 0644 "${SRC_WEB_DIR}/shield-icon.png" /usr/share/pixmaps/securepc.png
+        fi
+        /usr/bin/python3 -I -c '
+import os, sys
+try:
+    from PIL import Image
+    im = Image.open(sys.argv[1]).convert("RGBA")
+    for sz in (16, 24, 32, 48, 64, 128, 256):
+        d = f"/usr/share/icons/hicolor/{sz}x{sz}/apps"
+        if os.path.isdir(d):
+            im.resize((sz, sz), Image.Resampling.LANCZOS).save(os.path.join(d, "securepc.png"), format="PNG")
+except Exception:
+    pass
+' "${SRC_WEB_DIR}/shield-icon.png" 2>/dev/null || true
+        if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/hicolor ]; then
+            gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
     fi
 fi
 if [ -d /usr/share/applications ]; then
@@ -239,8 +266,9 @@ Type=Application
 Name=SecurePC Console
 GenericName=Firewall & Post-Quantum Forensic Dashboard
 Comment=Launch the offline localhost SecurePC Firewall, Network Telemetry & Forensic Dashboard
-Exec=/usr/local/bin/securepc console
-Icon=${DEST_WEB_DIR}/shield-icon.png
+Exec=/usr/bin/python3 ${DEST_BIN_DIR}/securepc-tray.py --open live
+Icon=securepc
+StartupWMClass=SecurePC
 Terminal=false
 Categories=System;Security;Monitor;Network;
 Keywords=firewall;nftables;security;forensics;pqc;securepc;
@@ -660,17 +688,106 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
 
-    # Hot-restart user's active localhost console server on the same port & token so new web routes/icons take effect immediately
-    if [ -n "${TARGET_USER}" ] && pgrep -u "${TARGET_USER}" -f "securepc-console\.py" >/dev/null 2>&1; then
-        _T_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6 || true)"
-        _C_PORT="18443"
-        if [ -n "${_T_HOME}" ] && [ -f "${_T_HOME}/.cache/securepc/console.port" ]; then
-            _C_PORT="$(tr -d '[:space:]' < "${_T_HOME}/.cache/securepc/console.port" || echo 18443)"
-        fi
-        pkill -u "${TARGET_USER}" -f "securepc-console\.py" 2>/dev/null || true
-        sleep 0.3
-        sudo -u "${TARGET_USER}" -H nohup /usr/bin/python3 -I "${DEST_BIN_DIR}/securepc-console.py" --port "${_C_PORT}" >/dev/null 2>&1 &
-    fi
+    # Hot-restart active user console & tray processes (works under both sudo and Polkit pkexec!)
+    # and apply _NET_WM_ICON to any already-open SecurePC Console window on the desktop taskbar.
+    /usr/bin/python3 -I - <<'PY_HOT' || true
+import os, pwd, signal, subprocess, time
+
+DEST_BIN = "/usr/local/lib/securepc/bin"
+
+def read_proc_env(pid: int) -> dict:
+    env = {}
+    try:
+        raw = open(f"/proc/{pid}/environ", "rb").read()
+        for item in raw.split(b"\x00"):
+            if b"=" in item:
+                k, v = item.split(b"=", 1)
+                env[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    except Exception:
+        pass
+    return env
+
+console_owners = {}
+tray_sessions = {}
+
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    pid = int(entry)
+    if pid == os.getpid():
+        continue
+    try:
+        st = os.stat(f"/proc/{pid}")
+        if st.st_uid == 0:
+            continue
+        cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace").replace("\x00", " ")
+    except Exception:
+        continue
+    if "securepc-console.py" in cmd:
+        console_owners.setdefault(st.st_uid, []).append(pid)
+    elif "securepc-tray.py" in cmd and "--open" not in cmd:
+        penv = read_proc_env(pid)
+        tray_sessions.setdefault(st.st_uid, {"pids": [], "env": penv})["pids"].append(pid)
+
+# 1. Restart running securepc-console.py instances on the exact same port & token
+for uid, pids in console_owners.items():
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError:
+        continue
+    port = "18443"
+    pf = os.path.join(pw.pw_dir, ".cache", "securepc", "console.port")
+    if os.path.isfile(pf):
+        try:
+            p_cand = open(pf, "r", encoding="utf-8").read().strip()
+            if p_cand.isdigit():
+                port = p_cand
+        except Exception:
+            pass
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(0.35)
+    subprocess.Popen(
+        ["sudo", "-u", pw.pw_name, "-H", "/usr/bin/python3", "-I", os.path.join(DEST_BIN, "securepc-console.py"), "--port", port],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+# 2. Restart running securepc-tray.py instances with preserved GUI DISPLAY/DBus env & update open X11 taskbar windows
+for uid, info in tray_sessions.items():
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError:
+        continue
+    for pid in info["pids"]:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(0.35)
+    penv = info["env"]
+    gui_vars = []
+    for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP"):
+        if penv.get(k):
+            gui_vars.append(f"{k}={penv[k]}")
+    if gui_vars:
+        subprocess.Popen(
+            ["sudo", "-u", pw.pw_name, "-H", "env"] + gui_vars + ["/usr/bin/python3", os.path.join(DEST_BIN, "securepc-tray.py")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        subprocess.run(
+            ["sudo", "-u", pw.pw_name, "-H", "env"] + gui_vars + ["/usr/bin/python3", "-I", os.path.join(DEST_BIN, "securepc_x11_icon.py")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+        )
+PY_HOT
     _w=0
     while [ "${_w}" -lt 30 ]; do
         [ -S /run/securepc/control.sock ] && break

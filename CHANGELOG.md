@@ -6,6 +6,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.2] - 2026-12-10
+
+### Fixed
+- **In-App Shield Icon, XFCE Taskbar `_NET_WM_ICON`, System Tray PNG Icons & Polkit `pkexec` Hot-Restart (`web/index.html`, `web/manifest.webmanifest`, `bin/securepc_x11_icon.py`, `bin/securepc-tray.py`, `bin/securepc-console.py`, `install.sh`)**:
+  - Embedded `shield-icon-64.png` as an inline `data:image/png;base64,...` URI in `web/index.html` (`#topShield`, About header, and `<link rel="icon">`) so the in-app shield icon renders instantaneously with zero external HTTP dependency, while adding `/manifest.webmanifest` for standalone app-window mode.
+  - Replaced SVG-wrapped tray icons in `securepc-tray.py` with native `64×64` RGBA `.png` files (`Pillow`) so `AyatanaAppIndicator3` / `GdkPixbuf` renders the full-color Banner Shield on XFCE/GNOME/KDE notification panels.
+  - Added `bin/securepc_x11_icon.py` (`libX11` `_NET_WM_ICON` `64×64`/`32×32`/`16×16` ARGB32 setter) + `--class=SecurePC` + multi-size `hicolor` theme icons (`/usr/share/icons/hicolor/*/apps/securepc.png`) so open Console windows display the Banner Shield on the XFCE window taskbar immediately.
+  - Updated `install.sh` to detect `PKEXEC_UID` and active GUI user sessions during Web Console Polkit upgrades, hot-restarting `securepc-console.py` and `securepc-tray.py` and updating `_NET_WM_ICON` on already-open Console windows automatically.
+
+---
+
 ## [2.3.1] - 2026-12-10
 
 ### Changed

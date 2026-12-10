@@ -181,6 +181,13 @@ for hook in \
     /usr/share/polkit-1/actions/com.crowinnovations.securepc.policy \
     /usr/share/applications/securepc-console.desktop \
     /usr/share/pixmaps/securepc.png \
+    /usr/share/icons/hicolor/16x16/apps/securepc.png \
+    /usr/share/icons/hicolor/24x24/apps/securepc.png \
+    /usr/share/icons/hicolor/32x32/apps/securepc.png \
+    /usr/share/icons/hicolor/48x48/apps/securepc.png \
+    /usr/share/icons/hicolor/64x64/apps/securepc.png \
+    /usr/share/icons/hicolor/128x128/apps/securepc.png \
+    /usr/share/icons/hicolor/256x256/apps/securepc.png \
     "${TARGET_HOME:+${TARGET_HOME}/.config/autostart/securepc-tray.desktop}" \
     /etc/update-motd.d/99-securepc-alerts; do
     if [ -e "${hook}" ] || [ -L "${hook}" ]; then

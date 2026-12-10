@@ -194,7 +194,7 @@
     const dbc = st.db_counts || {};
     const pqc = st.pqc_vault || {};
 
-    $("verBadge").textContent = "v" + (st.version || "2.3.1");
+    $("verBadge").textContent = "v" + (st.version || "2.3.2");
     $("chipRates").textContent = `↓ ${fmtBytes(st.rx_bps)} ↑ ${fmtBytes(st.tx_bps)}`;
 
     const outBlk = Number(st.unread_outbound_blocks || 0);
@@ -1874,7 +1874,7 @@
 
   function renderAboutSystemMeta(st) {
     if (!st) return;
-    const v = "v" + (st.version || "2.3.1");
+    const v = "v" + (st.version || "2.3.2");
     if ($("aboutInstalledVer")) $("aboutInstalledVer").textContent = v;
     if ($("updLocalVer")) $("updLocalVer").textContent = v;
 
