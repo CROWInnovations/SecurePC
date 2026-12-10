@@ -228,6 +228,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "Forbidden"})
             return
         full = os.path.join(WEB_DIR, clean or "index.html")
+        if clean == "banner.jpg" and not os.path.isfile(full):
+            alt_banner = os.path.join(BASE_DIR, "securepc_banner.jpg")
+            if os.path.isfile(alt_banner):
+                full = alt_banner
         if not os.path.isfile(full):
             self._send_json(404, {"ok": False, "error": "Not found"})
             return
@@ -309,7 +313,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 return
             self._send_file("index.html", set_cookie=set_ck)
             return
-        if path in ("/styles.css", "/app.js"):
+        if path in ("/styles.css", "/app.js", "/banner.jpg"):
             self._send_file(path.lstrip("/"), set_cookie=set_ck)
             return
 

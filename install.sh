@@ -226,6 +226,7 @@ if [ -d "${SRC_WEB_DIR}" ]; then
     for wf in index.html styles.css app.js; do
         [ -f "${SRC_WEB_DIR}/${wf}" ] && install -o root -g root -m 0644 "${SRC_WEB_DIR}/${wf}" "${DEST_WEB_DIR}/${wf}"
     done
+    [ -f "${SCRIPT_DIR}/securepc_banner.jpg" ] && install -o root -g root -m 0644 "${SCRIPT_DIR}/securepc_banner.jpg" "${DEST_WEB_DIR}/banner.jpg"
 fi
 if [ -d /usr/share/polkit-1/actions ] && [ -f "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" ]; then
     install -o root -g root -m 0644 "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" /usr/share/polkit-1/actions/com.crowinnovations.securepc.policy

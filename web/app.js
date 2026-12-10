@@ -71,9 +71,10 @@
     return data;
   }
 
-  function openModal(title, html) {
+  function openModal(title, html, wide = false) {
     $("modalTitle").textContent = title;
     $("modalBody").innerHTML = html;
+    document.querySelector("#modalBackdrop .modal")?.classList.toggle("modal-wide", !!wide);
     $("modalBackdrop").classList.remove("hidden");
   }
   function closeModal() {
@@ -1392,12 +1393,120 @@
     `);
   });
 
+  // CLI HELP & COMMAND REFERENCE MODAL
+  const CLI_HELP_GROUPS = [
+    {
+      group: "CONSOLE, TRAY & SYSTEM HEALTH",
+      items: [
+        ["securepc console", "Launch the offline 127.0.0.1 Forensic Web Console."],
+        ["securepc tray", "Start the native GTK3 system tray shield out of window space."],
+        ["securepc status", "Display SecurePC version, active firewall backend & live service status."],
+        ["securepc doctor", "Run the 10-point firewall, NFQUEUE, PQC vault & permission health check."],
+        ["securepc banner", "Preview the CROW Innovations CROW-emblem CLI & login traffic banner."],
+        ["securepc version", "Print the installed SecurePC Semantic Version."],
+      ],
+    },
+    {
+      group: "SELF-AWARE HARDENING, SELF-HEALING & SYSTEM TWIN",
+      items: [
+        ["securepc harden scan", "Run the 43-check self-aware hardening & persistence audit (add --all for passing items)."],
+        ["sudo securepc harden apply TIER_A_BUNDLE", "Transactionally apply all safe Tier-A kernel fixes with Dual-PQC rollback & health test."],
+        ["sudo securepc harden apply <ID>", "Apply a specific Tier-A or workload-guarded Tier-B fix (e.g. NET-02)."],
+        ["sudo securepc harden rollback --last", "Instantly revert the most recent hardening transaction (use --all to revert all)."],
+        ["sudo securepc heal", "Run immediate self-healing verification & repair across PQC vault, drop-ins, Tier-A sysctls & firewall."],
+        ["sudo securepc harden baseline", "Accept current verified System Twin state as the Dual-PQC signed drift baseline."],
+        ["securepc twin", "Display live System Twin hardware, GPU/TPM, LSM, workload & safety guardrail report."],
+      ],
+    },
+    {
+      group: "DEEP PROCESS FORENSICS & PRIVESC / SUID AUDIT",
+      items: [
+        ["securepc forensics <PID>", "Inspect /proc ancestry, ELF SHA-256, package integrity, capabilities & sockets for a PID."],
+        ["securepc privesc", "Audit SUID/SGID (GTFOBins), Linux capabilities, userspace-root executables & sudoers (add --all for baseline)."],
+        ["securepc lookup <TARGET>", "Attribute network flows by domain, IP address, program name, or PID."],
+        ["securepc cert <IP> [PORT] [SNI]", "Inspect Worldwide RIR GeoIP & live OpenSSL X.509 certificate chain for an IP."],
+      ],
+    },
+    {
+      group: "FIREWALL POLICY, TRAFFIC LOGS & TEMPORARY EXEMPTIONS",
+      items: [
+        ["securepc outbound [N]", "Show recent outbound Public Internet connections & summary table."],
+        ["securepc lan [N]", "Show recent Private RFC1918 LAN & local container bridge connections."],
+        ["securepc non-us [N]", "Show allowed Non-US traffic flags & unread login alert queue."],
+        ["securepc blocked [N]", "Show blocked attempts (Public SSH, CN/RU/IR/ME GeoIP, DoH bypass, inbound drops)."],
+        ["securepc connections [N]", "Show recent tracked network connections across all protocols."],
+        ["sudo securepc block <IP_OR_DOMAIN>", "Permanently block an IP/CIDR in nftables or domain via NFQUEUE DPI."],
+        ["sudo securepc allow <CIDR>", "Permanently allowlist an IP/CIDR (enforces min /16 IPv4, /48 IPv6) & reload."],
+        ["sudo securepc allow-temp <CIDR> [MIN]", "Add a kernel auto-expiring temporary allowlist (default 15 minutes)."],
+        ["sudo securepc ack", "Clear unread alert & Non-US flag queues without touching historical logs."],
+        ["sudo securepc reload", "Atomically rebuild and reload firewall rules, browser policies & daemon."],
+      ],
+    },
+    {
+      group: "POST-QUANTUM DATABASE & GITHUB UPDATES",
+      items: [
+        ["securepc db-verify", "Cryptographically verify the SQLCipher SHA-512 hash chain & ML-DSA-87 checkpoints."],
+        ["sudo securepc db-rekey", "Rotate the 256-bit SQLCipher DEK & re-wrap with fresh Hybrid X448 + ML-KEM-1024."],
+        ["securepc update --check", "Query GitHub (CROWInnovations/SecurePC) over TLS 1.2+ to compare Semantic Versions."],
+        ["sudo securepc update", "Pull & install the latest SecurePC release directly from GitHub (preserves configs/PQC keys/logs)."],
+        ["sudo securepc update-lists", "Refresh Worldwide RIR GeoIP & ASN CIDR tables from upstream feeds & hot-reload."],
+        ["sudo securepc uninstall", "Cleanly uninstall SecurePC services, firewall tables, browser policies & hooks."],
+      ],
+    },
+  ];
+
+  function openCliHelpModal() {
+    const renderRows = (q = "") => {
+      const needle = (q || "").trim().toLowerCase();
+      return CLI_HELP_GROUPS.map((grp) => {
+        const matched = grp.items.filter(([cmd, desc]) => !needle || cmd.toLowerCase().includes(needle) || desc.toLowerCase().includes(needle));
+        if (!matched.length) return "";
+        return `<div class="help-section-hdr">${esc(grp.group)}</div>` + matched.map(([cmd, desc]) => `
+          <div class="help-cmd-row">
+            <code class="help-cmd-code">${esc(cmd)}</code>
+            <span>${esc(desc)}</span>
+            <button class="btn btn-sm" data-copy-cmd="${esc(cmd)}">Copy</button>
+          </div>`).join("");
+      }).join("") || `<div class="muted" style="padding:16px;text-align:center">No CLI commands match "${esc(q)}".</div>`;
+    };
+
+    openModal("SecurePC CLI Command Reference & Help", `
+      <div class="action-row" style="margin-bottom:8px">
+        <input type="text" id="cliHelpFilter" class="input-inline" style="flex:1" placeholder="Filter CLI commands (e.g. harden, heal, privesc, update, db-rekey, allow-temp)…" />
+        <span class="muted mono" style="font-size:11px">Add <code>--json</code> to harden/heal/twin for machine output</span>
+      </div>
+      <div id="cliHelpList">${renderRows("")}</div>
+    `, true);
+
+    const bindCopy = () => {
+      $("cliHelpList")?.querySelectorAll("button[data-copy-cmd]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(btn.dataset.copyCmd);
+          toast(`Copied: ${btn.dataset.copyCmd}`);
+        });
+      });
+    };
+    bindCopy();
+    $("cliHelpFilter")?.addEventListener("input", (e) => {
+      $("cliHelpList").innerHTML = renderRows(e.target.value);
+      bindCopy();
+    });
+  }
+
+  $("btnCliHelpTop")?.addEventListener("click", openCliHelpModal);
+  $("btnOpenCliHelp")?.addEventListener("click", openCliHelpModal);
+
   // ABOUT TAB & GITHUB SEMVER UPDATER
   let aboutCheckedOnce = false;
   function loadAboutTab() {
     const v = "v" + ((state.status && state.status.version) || "2.2.0");
     $("aboutInstalledVer").textContent = v;
     $("updLocalVer").textContent = v;
+    const pqc = (state.status && state.status.pqc_vault) || {};
+    if ($("aboutPqcBadge") && pqc.pqc_tier) {
+      $("aboutPqcBadge").textContent = pqc.pqc_tier;
+      $("aboutPqcBadge").className = "badge " + (pqc.cnsa_2_0_compliant ? "b-allowed" : "b-flagged");
+    }
     if (!aboutCheckedOnce) {
       aboutCheckedOnce = true;
       checkGithubUpdates(true);
@@ -1405,8 +1514,9 @@
   }
 
   async function checkGithubUpdates(silent = false) {
-    $("updStatusBadge").textContent = "CHECKING…";
+    $("updStatusBadge").textContent = "PULLING GITHUB…";
     $("updStatusBadge").className = "badge b-lan";
+    $("updComparison").innerHTML = `<span class="cyan">Querying <b>https://github.com/CROWInnovations/SecurePC</b> over verified TLS 1.2+…</span>`;
     $("btnInstallUpdate").disabled = true;
     if (!silent) toast("Checking GitHub (CROWInnovations/SecurePC) for newer Semantic Version…");
     const res = await apiGet("/api/v1/update_check");
@@ -1427,35 +1537,49 @@
     if (d.relation === "update_available") {
       $("updStatusBadge").textContent = `UPDATE AVAILABLE (v${d.remote_version})`;
       $("updStatusBadge").className = "badge b-flagged";
-      $("updComparison").innerHTML = `<span class="amber">Newer release available on GitHub: <b>v${esc(d.local_version)} → v${esc(d.remote_version)}</b></span>`;
+      $("updComparison").innerHTML = `<span class="amber">Newer release found on GitHub: <b>v${esc(d.local_version)} → v${esc(d.remote_version)}</b>. Click Pull &amp; Install to upgrade.</span>`;
       $("btnInstallUpdate").disabled = false;
-      if (!silent) toast(`Update available: v${d.local_version} → v${d.remote_version}!`);
+      if (!silent) toast(`Update available on GitHub: v${d.local_version} → v${d.remote_version}!`);
     } else if (d.relation === "ahead_of_github") {
       $("updStatusBadge").textContent = "LOCAL AHEAD";
       $("updStatusBadge").className = "badge b-lan";
-      $("updComparison").innerHTML = `<span class="cyan">Installed version (<b>v${esc(d.local_version)}</b>) is newer than GitHub (<b>v${esc(d.remote_version)}</b>).</span>`;
+      $("updComparison").innerHTML = `<span class="cyan">Installed version (<b>v${esc(d.local_version)}</b>) is ahead of GitHub (<b>v${esc(d.remote_version)}</b>).</span>`;
       $("btnInstallUpdate").disabled = true;
       if (!silent) toast(`Local v${d.local_version} is ahead of GitHub v${d.remote_version}.`);
     } else {
       $("updStatusBadge").textContent = "UP TO DATE";
       $("updStatusBadge").className = "badge b-allowed";
-      $("updComparison").innerHTML = `<span class="emerald">Installed version matches latest GitHub release (<b>v${esc(d.local_version)}</b>).</span>`;
+      $("updComparison").innerHTML = `<span class="emerald">Up to date with GitHub (<b>CROWInnovations/SecurePC v${esc(d.local_version)}</b>).</span>`;
       $("btnInstallUpdate").disabled = true;
-      if (!silent) toast(`SecurePC v${d.local_version} is up to date.`);
+      if (!silent) toast(`SecurePC v${d.local_version} matches latest GitHub release.`);
+    }
+  }
+
+  async function pullUpdateFromGithub(force = false) {
+    const label = force ? "Pull & reinstall SecurePC directly from https://github.com/CROWInnovations/SecurePC via Polkit?" : "Pull & install the newer SecurePC release from https://github.com/CROWInnovations/SecurePC via Polkit? Existing /etc/securepc configs, PQC keys, and logs are preserved.";
+    if (!confirm(label)) return;
+    $("updStatusBadge").textContent = "PULLING FROM GITHUB…";
+    $("updStatusBadge").className = "badge b-flagged";
+    $("updComparison").innerHTML = `<span class="amber">Downloading &amp; installing latest release from <b>github.com/CROWInnovations/SecurePC</b>…</span>`;
+    const res = await apiAction(force ? "update-force" : "update", []);
+    if (res.ok) {
+      $("updStatusBadge").textContent = "UPDATED FROM GITHUB";
+      $("updStatusBadge").className = "badge b-allowed";
+      checkGithubUpdates(true);
+    } else {
+      checkGithubUpdates(true);
     }
   }
 
   $("btnCheckUpdates").addEventListener("click", () => checkGithubUpdates(false));
-  $("btnInstallUpdate").addEventListener("click", async () => {
-    if (!confirm("Download and install the newer SecurePC version from GitHub via Polkit? Existing /etc/securepc configs, PQC keys, and logs are preserved.")) return;
-    const res = await apiAction("update", []);
-    if (res.ok) checkGithubUpdates(true);
+  $("btnHeroUpdate")?.addEventListener("click", async () => {
+    await checkGithubUpdates(false);
+    if (!$("btnInstallUpdate").disabled) {
+      pullUpdateFromGithub(false);
+    }
   });
-  $("btnForceUpdate").addEventListener("click", async () => {
-    if (!confirm("Force-reinstall SecurePC from GitHub main branch via Polkit? (Warning: if your local build is ahead of GitHub, this will overwrite it with GitHub main.)")) return;
-    const res = await apiAction("update-force", []);
-    if (res.ok) checkGithubUpdates(true);
-  });
+  $("btnInstallUpdate").addEventListener("click", () => pullUpdateFromGithub(false));
+  $("btnForceUpdate").addEventListener("click", () => pullUpdateFromGithub(true));
 
   // Bootstrap + SSE
   async function init() {

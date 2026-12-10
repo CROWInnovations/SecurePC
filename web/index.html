@@ -23,6 +23,7 @@
     </div>
     <div class="topbar-right">
       <span class="chip chip-pqc" id="chipPqc" title="Post-Quantum Cryptographic Database Status">PQC · ML-KEM-1024 · ML-DSA-87</span>
+      <button class="btn btn-sm btn-cyan" id="btnCliHelpTop" title="Open SecurePC CLI Command Reference">? Help</button>
       <button class="btn btn-sm btn-emerald" id="btnAck">Ack Alerts</button>
     </div>
   </header>
@@ -539,68 +540,140 @@
       </div>
     </section>
 
-    <!-- TAB 9: ABOUT & GITHUB VERSION UPDATER -->
-    <section class="tab-pane" id="pane-about">
-      <div class="about-hero">
-        <div class="about-hero-left">
-          <svg class="shield-svg shield-lg" viewBox="0 0 32 32" aria-hidden="true">
-            <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
-            <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
-          </svg>
-          <div>
-            <div class="about-title">SecurePC for Linux <span class="badge b-allowed" id="aboutInstalledVer">v2.2.0</span></div>
-            <div class="muted">Autonomous Linux Defense, Local Network Telemetry, Deep Process Forensics, Self-Healing Hardening &amp; CNSA 2.0 PQC Audit Suite</div>
-            <div class="about-links mt-6">
-              <span>Developed by: <b class="emerald">CROW Innovations</b></span>
-              <span>·</span>
-              <a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">https://CROWinnovations.com ↗</a>
-              <span>·</span>
-              <a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">github.com/CROWInnovations/SecurePC ↗</a>
-              <span>·</span>
-              <span>License: <b>GNU GPL v3.0</b> · Copyright (C) 2026 CROW Innovations · Provided "AS IS"</span>
+    <!-- TAB 9: ABOUT, POST-QUANTUM ARCHITECTURE, GITHUB UPDATER & CLI HELP -->
+    <section class="tab-pane about-pane-scroll" id="pane-about">
+      <!-- 1. WINSECUREPC-STYLE HERO CARD WITH FRAMED BANNER & CROW INNOVATIONS IDENTITY -->
+      <div class="about-hero-card">
+        <a class="about-banner-frame" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer" title="SecurePC — CROW Innovations (https://github.com/CROWInnovations/SecurePC)">
+          <img src="/banner.jpg" alt="SecurePC by CROW Innovations" class="about-banner-img" />
+        </a>
+        <div class="about-hero-content">
+          <div class="about-pill-row">
+            <span class="about-pill pill-cyan">LINUX 5.4–7.x | SOLARIS</span>
+            <span class="about-pill pill-emerald">KERNEL NFTABLES + NFQUEUE DPI</span>
+            <span class="about-pill pill-emerald">NIST CNSA 2.0 DUAL-PQC</span>
+            <span class="about-pill pill-emerald">100% LOCAL OFFLINE</span>
+            <span class="about-pill pill-emerald">PRODUCTION READY</span>
+          </div>
+          <div class="about-brand-line">
+            <svg class="shield-svg" viewBox="0 0 32 32" aria-hidden="true">
+              <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
+              <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
+            </svg>
+            <span class="about-title-main">Linux<b class="emerald">SecurePC</b></span>
+            <span class="badge b-allowed" id="aboutInstalledVer">v2.2.0</span>
+            <span class="muted mono" style="font-size:11px">by CROW Innovations</span>
+          </div>
+          <div class="about-subtitle emerald">Autonomous Linux Kernel Firewall, Deep Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
+          <p class="about-desc">
+            Developed by <b>CROW Innovations</b>, SecurePC is a standalone, zero-cloud-dependency Linux endpoint defense suite that enforces FVEY-aware kernel perimeter blocking, anti-QUIC/DoH/DoT inspection, real-time process forensics, SUID/PrivEsc auditing, and self-healing system hardening—while sealing your entire forensic database and rollback history with military-grade <b>Post-Quantum Cryptography</b>.
+          </p>
+          <div class="action-row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+            <a class="btn btn-emerald" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">SecurePC GitHub ↗</a>
+            <a class="btn" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations ↗</a>
+            <button class="btn btn-cyan" id="btnOpenCliHelp">? CLI Help &amp; Commands</button>
+            <button class="btn btn-cyan" id="btnHeroUpdate">↻ Update from GitHub</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. POST-QUANTUM SECURITY EXPLANATION + LIVE GITHUB REPOSITORY UPDATER -->
+      <div class="about-mid-grid">
+        <div class="subcard subcard-pqc">
+          <div class="subcard-hdr">
+            <span class="emerald">WHY SECUREPC SECURES YOUR SYSTEM BETTER — POST-QUANTUM CRYPTOGRAPHY</span>
+            <span class="badge b-allowed" id="aboutPqcBadge">CNSA-2.0-FULL-DUAL</span>
+          </div>
+          <div class="subcard-scroll" style="gap:8px;padding:10px 12px">
+            <div class="pqc-callout">
+              <b>Quantum-Resistant Audit &amp; Rollback Protection (NIST FIPS 203 / 204 / 205 &amp; NSA CNSA 2.0):</b>
+              Your encrypted <code>SQLCipher AES-256-CBC + HMAC-SHA512</code> forensic database key is envelope-wrapped using <b>Hybrid X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM</b>. Every audit checkpoint, compliance export, and hardening rollback bundle is signed with <b>ML-DSA-87</b> (FIPS 204 lattice) and co-signed with stateless hash-based <b>SLH-DSA-SHA2-256f</b> (FIPS 205, zero lattice assumptions)—defeating "harvest now, decrypt later" attacks and silent log tampering even against future quantum computers.
+            </div>
+            <div class="pqc-callout pqc-callout-cyan">
+              <b>Why It Outperforms Traditional Firewalls &amp; Legacy Auditors:</b>
+              Unlike legacy UFW/iptables wrappers or text-only scanners, SecurePC combines <b>verdict-first kernel NFQUEUE DPI</b> (closing QUIC/UDP-443, DoH/DoT, split-packet SSH, and SNI bypasses), <b>zero-cache Polkit privilege separation</b>, <b>free-range interactive process forensics</b>, and a <b>Continuous System Twin</b> that protects Docker, WireGuard/Tailscale, browsers, and NVIDIA drivers while automatically self-healing drifted controls and corrupted configs.
+            </div>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="cyan">GITHUB REPOSITORY UPDATER · CROWInnovations/SecurePC</span>
+            <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
+          </div>
+          <div class="subcard-scroll" style="padding:10px 12px">
+            <table class="kv-table">
+              <tr><td>GitHub Repo</td><td class="cyan"><a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">https://github.com/CROWInnovations/SecurePC ↗</a></td></tr>
+              <tr><td>Installed Version</td><td><b class="emerald" id="updLocalVer">v2.2.0</b></td></tr>
+              <tr><td>GitHub Latest</td><td><b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></td></tr>
+              <tr><td>Pull Status</td><td id="updComparison">Click "Check GitHub" or "Pull &amp; Update from GitHub" to query latest Semantic Version over TLS 1.2+.</td></tr>
+              <tr><td>Last Checked</td><td id="updCheckedAt">—</td></tr>
+            </table>
+            <div class="action-row mt-8" style="flex-wrap:wrap">
+              <button class="btn btn-cyan" id="btnCheckUpdates">Check GitHub for Updates</button>
+              <button class="btn btn-emerald" id="btnInstallUpdate" disabled>Pull &amp; Install Newer Release from GitHub</button>
+              <button class="btn btn-orange" id="btnForceUpdate">Pull &amp; Reinstall from GitHub</button>
+            </div>
+            <div class="muted mt-8" id="updNotes">
+              Pulls directly from <code>github.com/CROWInnovations/SecurePC</code> over verified HTTPS (TLS 1.2+) using strict Semantic Versioning while preserving <code>/etc/securepc/*</code> policies, <code>/var/lib/securepc/keys/*</code> PQC vaults, and <code>/var/log/securepc/*</code> logs.
             </div>
           </div>
         </div>
       </div>
 
-      <div class="about-grid mt-8">
-        <div class="subcard">
-          <div class="subcard-hdr">
-            <span class="emerald">GITHUB RELEASE &amp; SEMANTIC VERSION UPDATER</span>
-            <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
-          </div>
-          <div class="subcard-scroll">
-            <table class="kv-table">
-              <tr><td>Repository</td><td class="cyan">CROWInnovations/SecurePC (branch: main &amp; SemVer tags)</td></tr>
-              <tr><td>Installed Version</td><td><b class="emerald" id="updLocalVer">v2.2.0</b></td></tr>
-              <tr><td>GitHub Latest</td><td><b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></td></tr>
-              <tr><td>Version Check</td><td id="updComparison">Click "Check GitHub for Updates" to compare Semantic Versions (major.minor.patch).</td></tr>
-              <tr><td>Last Checked</td><td id="updCheckedAt">—</td></tr>
-            </table>
-            <div class="action-row mt-8" style="flex-wrap:wrap">
-              <button class="btn btn-cyan" id="btnCheckUpdates">Check GitHub for Updates</button>
-              <button class="btn btn-emerald" id="btnInstallUpdate" disabled>Install Newer Version from GitHub</button>
-              <button class="btn btn-orange" id="btnForceUpdate">Force Reinstall from GitHub</button>
-            </div>
-            <div class="muted mt-8" id="updNotes">
-              Checks verified HTTPS (TLS 1.2+) against GitHub's <code>VERSION</code> and release tags using strict Semantic Versioning. Updating preserves <code>/etc/securepc/*</code> policies, <code>/var/lib/securepc/keys/*</code> PQC keys, and <code>/var/log/securepc/*</code> audit logs.
-            </div>
+      <!-- 3. SIX CAPABILITY PILLARS (MATCHED TO WINSECUREPC 3x2 ARCHITECTURE) -->
+      <div class="about-pillars-grid">
+        <div class="pillar-card">
+          <div class="pillar-icon pill-emerald">🛡</div>
+          <div>
+            <div class="pillar-title">Kernel nftables &amp; Anti-Bypass</div>
+            <div class="pillar-desc">Dual-stack 239-country FVEY/GeoIP perimeter, default-drop public inbound, Public SSH blocking, silent anti-QUIC (UDP/443) &amp; DoH/DoT lockouts.</div>
           </div>
         </div>
-
-        <div class="subcard">
-          <div class="subcard-hdr"><span class="cyan">SECURITY ARCHITECTURE &amp; CAPABILITY MATRIX</span></div>
-          <div class="subcard-scroll">
-            <table class="kv-table">
-              <tr><td>Perimeter Engine</td><td>Dual-stack atomic <code>nftables</code> (<code>table inet securepc</code>) + <code>iptables/ipset</code> + Solaris <code>pf</code> fallback</td></tr>
-              <tr><td>DPI &amp; Anti-Bypass</td><td>Fail-safe <code>NFQUEUE</code> (<code>--queue-bypass</code>) DNS QNAME, TLS SNI, HTTP Host &amp; covert Public SSH detection + DoH/DoT/DoQ blocking</td></tr>
-              <tr><td>LAN Protection</td><td><code>ALLOW_LAN_INBOUND="1"</code> with silent L2/L3 broadcast/multicast drops &amp; dedicated Local Network / Docker view</td></tr>
-              <tr><td>PQC Forensic DB</td><td><code>SQLCipher AES-256-CBC + HMAC-SHA512</code> wrapped with <b>FIPS-203 Hybrid ML-KEM-1024 + X448</b> &amp; dual-signed with <b>FIPS-204 ML-DSA-87 + FIPS-205 SLH-DSA-SHA2-256f</b> (NSA CNSA 2.0)</td></tr>
-              <tr><td>Hardening &amp; Twin</td><td>Cross-distro System Twin self-awareness, 43 fault-isolated hardening &amp; persistence checks, workload conflict guardrails, transactional Dual-PQC rollback &amp; continuous self-healing</td></tr>
-              <tr><td>Process &amp; PrivEsc</td><td>Interactive draggable/collapsible <code>/proc</code> Flow Graph, ELF SHA-256, <code>dpkg/rpm</code> integrity, fileless/reverse-shell detection, SUID/capabilities/userspace-root/sudoers scanner &amp; on-demand VirusTotal</td></tr>
-              <tr><td>Privilege Guard</td><td>Read-only Unix IPC (<code>0660 root:securepc</code>) + Polkit (<code>pkexec</code>) gating for all firewall, process response &amp; update actions</td></tr>
-            </table>
+        <div class="pillar-card">
+          <div class="pillar-icon pill-cyan">⚡</div>
+          <div>
+            <div class="pillar-title">Verdict-First NFQUEUE &amp; TLS</div>
+            <div class="pillar-desc">Microsecond DNS/SNI/HTTP/SSH inspection with 2 KiB split-packet reassembly, bounded worker pool &amp; live OpenSSL X.509 certificate verification.</div>
           </div>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon pill-emerald">⬡</div>
+          <div>
+            <div class="pillar-title">Interactive Process Forensics</div>
+            <div class="pillar-desc">/proc lineage, ELF SHA-256, dpkg/rpm integrity, browser tab attribution, and free-range draggable &amp; branch-collapsible SVG flow graphs.</div>
+          </div>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon pill-cyan">◈</div>
+          <div>
+            <div class="pillar-title">Self-Aware Hardening &amp; Twin</div>
+            <div class="pillar-desc">43 cross-distro checks, persistence hunter, automatic Docker/VPN/NVIDIA guardrails, Dual-PQC rollback snapshots &amp; continuous self-healing.</div>
+          </div>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon pill-amber">⌕</div>
+          <div>
+            <div class="pillar-title">PrivEsc &amp; SUID Audit Scanner</div>
+            <div class="pillar-desc">Detects GTFOBins SUID/SGID escapes, dangerous Linux capabilities, root-owned userspace executables, systemd targets &amp; risky sudoers rules.</div>
+          </div>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon pill-emerald">🔒</div>
+          <div>
+            <div class="pillar-title">CNSA 2.0 PQC &amp; Polkit Guard</div>
+            <div class="pillar-desc">ML-KEM-1024 + X448, ML-DSA-87 + SLH-DSA-SHA2-256f, zero-cache Polkit auth_admin, single-use console nonces &amp; exact-port CSRF checks.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. ENTERPRISE STABILITY & CROW INNOVATIONS LICENSE FOOTER -->
+      <div class="about-footer-card">
+        <div class="about-footer-top">
+          Enterprise Stability &amp; Security Guarantees: &nbsp;100% Local Offline Engine (zero cloud telemetry) &nbsp;·&nbsp; Verdict-First Fail-Safe NFQUEUE &nbsp;·&nbsp; Workload-Guarded Self-Healing &amp; Instant Dual-PQC Rollback
+        </div>
+        <div class="about-footer-lic mono">
+          Copyright (C) 2026 CROW Innovations (<a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">https://CROWinnovations.com</a>) &nbsp;|&nbsp; License: GNU General Public License v3.0 (GPL-3.0) — Provided "AS IS" without warranty &nbsp;|&nbsp; Maintained by CROW Innovations (<a class="cyan" href="https://github.com/CROWInnovations" target="_blank" rel="noreferrer">https://github.com/CROWInnovations</a>)
         </div>
       </div>
     </section>

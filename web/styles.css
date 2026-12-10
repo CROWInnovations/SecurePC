@@ -666,3 +666,160 @@ html, body {
   background: rgba(0, 224, 112, 0.05);
   border-radius: 0 4px 4px 0;
 }
+
+/* WINSECUREPC-STYLE ABOUT PAGE & CLI HELP MODAL */
+.about-pane-scroll {
+  overflow: auto;
+  gap: 10px;
+}
+.about-hero-card {
+  display: grid;
+  grid-template-columns: minmax(260px, 380px) 1fr;
+  gap: 16px;
+  align-items: center;
+  background: #0a1019;
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+.about-banner-frame {
+  display: block;
+  background: var(--bg-window);
+  border: 1px solid var(--border-bright);
+  border-radius: 7px;
+  padding: 4px;
+  overflow: hidden;
+}
+.about-banner-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 205px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.about-hero-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.about-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.about-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  letter-spacing: 0.3px;
+}
+.pill-emerald { background: var(--emerald-dim); color: var(--emerald); border: 1px solid rgba(0,224,112,0.45); }
+.pill-cyan { background: var(--cyan-dim); color: var(--cyan); border: 1px solid rgba(56,189,248,0.45); }
+.pill-amber { background: var(--amber-dim); color: var(--amber-bright); border: 1px solid rgba(245,158,11,0.5); }
+.about-brand-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.about-title-main { font-size: 20px; font-weight: 800; letter-spacing: 0.4px; }
+.about-subtitle { font-size: 12.5px; font-weight: 600; }
+.about-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.about-mid-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 10px;
+}
+.subcard-pqc { border-color: rgba(0,224,112,0.38); }
+.pqc-callout {
+  background: rgba(0, 224, 112, 0.06);
+  border: 1px solid rgba(0, 224, 112, 0.25);
+  border-left: 3px solid var(--emerald);
+  border-radius: 5px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.pqc-callout-cyan {
+  background: rgba(56, 189, 248, 0.06);
+  border-color: rgba(56, 189, 248, 0.25);
+  border-left-color: var(--cyan);
+}
+.about-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pillar-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #0a1019;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 10px 12px;
+}
+.pillar-icon {
+  flex: 0 0 30px;
+  height: 30px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+}
+.pillar-title { font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 3px; }
+.pillar-desc { font-size: 11px; line-height: 1.4; color: var(--text-secondary); }
+.about-footer-card {
+  background: #0a1019;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--emerald);
+  border-radius: 7px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.about-footer-top { font-size: 11.5px; font-weight: 600; color: var(--text-primary); }
+.about-footer-lic { font-size: 10.5px; color: var(--text-secondary); }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+/* CLI HELP MODAL */
+.modal.modal-wide { width: min(920px, 94vw); }
+.help-section-hdr {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--emerald);
+  padding: 6px 0 4px;
+  border-bottom: 1px solid var(--border);
+  margin-top: 8px;
+}
+.help-cmd-row {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 6px;
+  border-bottom: 1px solid rgba(26, 46, 56, 0.45);
+  font-size: 11.5px;
+}
+.help-cmd-row:hover { background: rgba(56, 189, 248, 0.06); }
+.help-cmd-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--cyan);
+  background: #070c14;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  word-break: break-all;
+}

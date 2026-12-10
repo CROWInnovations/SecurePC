@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.2.1] - 2026-12-09
+
+### Added
+- **WinSecurePC-Style About Page & Searchable CLI Help Modal (`web/index.html`, `web/styles.css`, `web/app.js`, `bin/securepc-console.py`)**:
+  - Added framed offline hero banner (`/banner.jpg`), CROW Innovations branding & tactical pills, focused **Post-Quantum Cryptography (NIST FIPS 203/204/205 & NSA CNSA 2.0)** security explainer card, live **GitHub Repository Updater** showing real-time pull status from `github.com/CROWInnovations/SecurePC`, 6-pillar capability grid, and CROW Innovations GPL-3.0 stability & license footer.
+  - Added global **`? Help`** button in the console topbar and About hero opening a searchable, categorized **CLI Command Reference** modal with one-click Copy for every `securepc` command.
+
+---
+
 ## [2.2.0] - 2026-12-09
 
 ### Security (Bulletproofing & Anti-Bypass Audit Remediations)
