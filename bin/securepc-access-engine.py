@@ -34,6 +34,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -469,11 +470,15 @@ class IncrementalIngestEngine:
                 for row in conn.execute("SELECT source_key, inode, byte_offset, mtime_ns FROM ingest_cursors")
             }
 
-            log_candidates: list[tuple[str, bool]] = []
+            log_candidates: list[tuple[str, bool]] = []  # SECUREPC_FULL_AUDIT_PATCH_V13
             a_glob = getattr(self, "auth_log_glob", AUTH_LOG_GLOB)
             x_glob = getattr(self, "xrdp_log_glob", XRDP_LOG_GLOB)
-            if a_glob:
-                for p in sorted(glob.glob(a_glob), reverse=True):
+            auth_globs = [a_glob] if a_glob else []
+            # Cross-distro RHEL/Rocky/Alma/Fedora/SLES /var/log/secure* support when using default AUTH_LOG_GLOB
+            if a_glob == AUTH_LOG_GLOB:
+                auth_globs.append("/var/log/secure*")
+            for ag in auth_globs:
+                for p in sorted(glob.glob(ag), reverse=True):
                     log_candidates.append((p, False))
             if x_glob:
                 for p in sorted(glob.glob(x_glob), reverse=True):
@@ -527,41 +532,38 @@ class IncrementalIngestEngine:
                 except Exception:
                     continue
 
-            # One-time journalctl supplement on very first DB initialization
-            if getattr(self, "enable_journal_backfill", True) and "journal_backfill_v1" not in cursors:
+            # Cross-distro incremental journald cursor sync (covers Fedora/Arch/openSUSE/Debian 12+ without rsyslog)
+            has_flat_auth = any(not is_x for _, is_x in log_candidates)
+            need_jctl = getattr(self, "enable_journal_backfill", True) and (
+                ("journal_backfill_v1" not in cursors) or (not has_flat_auth)
+            )
+            if need_jctl and shutil.which("journalctl"):
                 try:
-                    pr = subprocess.run(
-                        [
-                            "journalctl",
-                            "--since",
-                            "90 days ago",
-                            "--no-pager",
-                            "-o",
-                            "short-iso",
-                            "_COMM=sshd",
-                            "+",
-                            "_COMM=sshd-session",
-                            "+",
-                            "_COMM=xrdp-sesman",
-                            "+",
-                            "_COMM=xrdp-sesexec",
-                            "+",
-                            "_COMM=su",
-                            "+",
-                            "_COMM=sudo",
-                            "+",
-                            "_COMM=login",
-                            "+",
-                            "_COMM=lightdm",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=8.0,
-                    )
+                    j_cur_rows = conn.execute(
+                        "SELECT source_key FROM ingest_cursors WHERE source_key LIKE 'jcur:%' LIMIT 1"
+                    ).fetchall()
+                    prev_jcur = str(j_cur_rows[0]["source_key"])[5:] if j_cur_rows else ""
+                    j_cmd = ["journalctl", "--no-pager", "-o", "short-iso", "--show-cursor"]
+                    if prev_jcur:
+                        j_cmd.extend(["--after-cursor", prev_jcur])
+                    else:
+                        j_cmd.extend(["--since", "90 days ago"])
+                    for _idx_c, _comm in enumerate(("sshd", "sshd-session", "xrdp-sesman", "xrdp-sesexec", "su", "sudo", "login", "lightdm", "gdm-password", "sddm-helper")):
+                        if _idx_c > 0:
+                            j_cmd.append("+")
+                        j_cmd.append(f"_COMM={_comm}")
+                    pr = subprocess.run(j_cmd, capture_output=True, text=True, timeout=8.0)
+                    new_jcur = ""
                     for ln in pr.stdout.splitlines():
+                        if ln.startswith("-- cursor: "):
+                            new_jcur = ln[len("-- cursor: "):].strip()
+                            continue
                         rec = self._parse_auth_line(ln)
                         if rec and rec[1] >= cutoff_ep:
                             batch.append(rec)
+                    if new_jcur:
+                        conn.execute("DELETE FROM ingest_cursors WHERE source_key LIKE 'jcur:%'")
+                        updated_cursors.append((f"jcur:{new_jcur}", 1, 1, int(time.time_ns())))
                     updated_cursors.append(("journal_backfill_v1", 1, 1, int(time.time_ns())))
                 except Exception:
                     pass
@@ -1342,8 +1344,14 @@ class AccessAnalyticsCoordinator:
         self.ingest.run_incremental_sync()
         self._running = True
 
-        parent = os.path.dirname(self.sock_path)
+        parent = os.path.dirname(self.sock_path)  # SECUREPC_UPDATER_IPC_PATCH_V12
         os.makedirs(parent, mode=0o750, exist_ok=True)
+        try:
+            gid_dir = grp.getgrnam("securepc").gr_gid
+            os.chown(parent, 0, gid_dir)
+            os.chmod(parent, 0o750)
+        except Exception:
+            pass
         if os.path.exists(self.sock_path):
             try:
                 os.unlink(self.sock_path)

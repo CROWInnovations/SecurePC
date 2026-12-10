@@ -10,10 +10,13 @@ from the offline forensic console or GTK3 system tray. Performs strict input
 validation with zero shell interpolation.
 """
 
+from __future__ import annotations
+
 import ipaddress
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -241,8 +244,9 @@ def main() -> int:
         if is_rot_now:
             pol = _read_pol()
             rot_ok = True
-            if os.path.isfile(lr_path) and os.path.exists("/usr/sbin/logrotate"):
-                pr_lr = subprocess.run(["/usr/sbin/logrotate", lr_path], capture_output=True, text=True, timeout=30)
+            lr_bin = shutil.which("logrotate") or ("/usr/sbin/logrotate" if os.path.exists("/usr/sbin/logrotate") else "")  # SECUREPC_FULL_AUDIT_PATCH_V13
+            if os.path.isfile(lr_path) and lr_bin:
+                pr_lr = subprocess.run([lr_bin, lr_path], capture_output=True, text=True, timeout=30)
                 rot_ok = (pr_lr.returncode == 0)
             rem_c, freed_bytes = _prune_expired_archives(int(pol.get("retention_days", 90)))
             freed_mb = freed_bytes / 1048576.0
@@ -294,8 +298,9 @@ def main() -> int:
         with open(tmp_lr, "w", encoding="utf-8") as wf:
             wf.write(lr_text)
         os.chmod(tmp_lr, 0o644)
-        if os.path.exists("/usr/sbin/logrotate"):
-            chk_lr = subprocess.run(["/usr/sbin/logrotate", "-d", tmp_lr], capture_output=True, text=True, timeout=10)
+        lr_bin_chk = shutil.which("logrotate") or ("/usr/sbin/logrotate" if os.path.exists("/usr/sbin/logrotate") else "")
+        if lr_bin_chk:
+            chk_lr = subprocess.run([lr_bin_chk, "-d", tmp_lr], capture_output=True, text=True, timeout=10)
             if chk_lr.returncode != 0:
                 os.unlink(tmp_lr)
                 return _out(False, f"logrotate syntax check failed: {(chk_lr.stderr or chk_lr.stdout).strip()[:160]}")

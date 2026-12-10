@@ -1,6 +1,6 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v2.4.0`)
+# SecurePC (`v2.4.1`)
 
 Autonomous Linux endpoint firewall, local network telemetry, multi-engine access topology & privilege analytics, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 
@@ -66,7 +66,7 @@ Streamlined **About** deck displaying live SQLCipher database size, forensic arc
 
 ## Install & Update
 
-Requires Linux (or Solaris 11.4), `python3`, `openssl`, and `iproute2` (installer automatically installs `libsqlcipher`, `python3-cryptography`, and GTK3 tray libraries when available):
+Requires Linux (`Ubuntu` / `Debian` / `Kali` / `Mint`, `RHEL` / `Rocky` / `AlmaLinux` / `Fedora`, `Arch` / `Manjaro`, `openSUSE`, `Alpine` — or Solaris 11.4), `python3` (`3.9–3.14+`), `openssl`, and `iproute2` (installer automatically installs `libsqlcipher`, `python3-cryptography`, `polkit`, `logrotate`, `acl`, and GTK3 tray libraries across `apt`, `dnf`, `yum`, `pacman`, `zypper`, and `apk`):
 
 ```bash
 git clone https://github.com/CROWInnovations/SecurePC.git
@@ -83,6 +83,12 @@ securepc update --check
 sudo securepc update
 ```
 
+Contributors can enable the automated **pre-commit & pre-push OPSEC sanitization hooks** (which auto-strip image EXIF/PNG metadata chunks and block any hostnames, OS usernames, `/home/*` paths, local LAN IPs/MACs, or secrets before commit/push):
+
+```bash
+./scripts/install-git-hooks.sh
+```
+
 ---
 
 ## CLI Reference (`securepc`)
@@ -91,7 +97,7 @@ sudo securepc update
 | :--- | :--- |
 | `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console (supports `#live`, `#access`, `#ignored`, `#whitelist`, `#about`) |
 | `securepc tray` | Start the native GTK3 System Tray Shield |
-| `securepc status` / `doctor` | Show active firewall, monitor & access-engine status or run the 10-point health & PQC vault check |
+| `securepc status` / `doctor` | Show active firewall, monitor & access-engine status or run the 11-point health & PQC vault check |
 | `securepc forensics <PID>` | Run deep `/proc` process forensics & execution graph on a PID |
 | `securepc privesc [--all]` | Audit SUID/SGID, Linux capabilities, userspace-root files & sudoers |
 | `securepc harden scan [--all]` | Run the self-aware 43-check hardening & persistence posture audit |

@@ -29,10 +29,10 @@ print_securepc_banner() {
         SPC_RST='\033[0m'
     fi
 
-    _spc_ver="${SECUREPC_VERSION:-2.4.0}"
+    _spc_ver="${SECUREPC_VERSION:-2.4.1}"
     _spc_cols=100
     if [ -n "${SECUREPC_BANNER_WIDTH:-}" ]; then
-        _spc_cols="${SECUREPC_BANNER_WIDTH}"
+        _spc_cols="${SECUREPC_BANNER_WIDTH:-100}"
     elif [ -t 1 ] && command -v tput >/dev/null 2>&1; then
         _tcols="$(tput cols 2>/dev/null || echo 100)"
         case "${_tcols}" in

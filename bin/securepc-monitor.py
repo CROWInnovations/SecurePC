@@ -17,6 +17,7 @@ import os
 import pwd
 import queue
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -1556,7 +1557,10 @@ def parse_dns_qname(buf: bytes, offset: int) -> tuple[str, int]:
         except Exception:
             pass
         pos += length
-    return ".".join(labels).lower().strip("."), end_pos
+    q_out = ".".join(labels).lower().strip(".")  # SECUREPC_UPDATER_IPC_PATCH_V12
+    if q_out and not re.match(r"^[a-z0-9._-]{1,253}$", q_out):
+        q_out = ""
+    return q_out, end_pos
 
 
 def parse_dns_packet(payload: bytes, src_ip: str, dst_ip: str, sport: int, dport: int, is_tcp: bool = False) -> str:
@@ -1645,7 +1649,7 @@ def parse_tls_client_hello_sni(payload: bytes) -> str:
             host_len = struct.unpack("!H", payload[pos + 3 : pos + 5])[0]
             if name_type == 0 and pos + 5 + host_len <= pos + ext_len:
                 host = payload[pos + 5 : pos + 5 + host_len].decode("ascii", errors="ignore").lower().strip(".")
-                if "." in host:
+                if "." in host and re.match(r"^[a-z0-9.-]{3,253}$", host):
                     return host
         pos += ext_len
     return ""
@@ -2553,16 +2557,25 @@ def kernel_block_log_worker():
     re_sec = re.compile(r"\[SECUREPC-(BLK|OUT|IN):([A-Z0-9_-]+)\]\s+(.*)")
     re_kv = re.compile(r"(\w+)=([^\s]+)")
 
-    try:
-        proc = subprocess.Popen(
-            ["dmesg", "--follow", "--level=warn,notice,info"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-        )
-    except Exception:
-        return
+    proc = None  # SECUREPC_FULL_AUDIT_PATCH_V13: Multi-distro dmesg -> journalctl -kf -> /dev/kmsg fallback
+    for _kcmd in (["dmesg", "--follow", "--level=warn,notice,info"], ["journalctl", "-kf", "--no-pager", "-o", "cat"]):
+        if not shutil.which(_kcmd[0]):
+            continue
+        try:
+            _cand = subprocess.Popen(_kcmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            time.sleep(0.15)
+            if _cand.poll() is None:
+                proc = _cand
+                break
+        except Exception:
+            continue
+    if proc is None:
+        try:
+            kmsg_fh = open("/dev/kmsg", "r", encoding="utf-8", errors="replace")
+            kmsg_fh.seek(0, os.SEEK_END)
+            proc = type("_KmsgReader", (), {"stdout": kmsg_fh})()
+        except Exception:
+            return
 
     startup_cutoff = time.time() + 0.4
 
@@ -2747,7 +2760,7 @@ def main():
             sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
             forensic_db = None
         try:
-            ver_str = "2.4.0"
+            ver_str = "2.4.1"
             for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
                 if os.path.isfile(vf):
                     ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str
@@ -2763,7 +2776,7 @@ def main():
                 unread_non_us_path=UNREAD_NON_US_VAR,
                 version=ver_str,
                 status_callback=lambda: {
-                    "backend": get_active_backend(),
+                    "backend": get_active_firewall_backend(),
                     "nfqueue_dpi": daemon_cfg.get("ENABLE_NFQUEUE_DPI", True),
                     "public_ssh_block": daemon_cfg.get("BLOCK_PUBLIC_SSH", True),
                     "doh_dot_block": daemon_cfg.get("BLOCK_DOH_DOT", True),

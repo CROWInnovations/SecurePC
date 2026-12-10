@@ -613,6 +613,98 @@ class TestSecurePCv2(unittest.TestCase):
             self.assertGreaterEqual(len(q_data["topology"]["nodes"]), 4)
             db.close()
 
+    def test_09_v241_sqlcipher_nul_summary_cache_pep604_and_opsec_hook(self) -> None:
+        import ast
+        import struct
+        import zlib
+        from securepc_db import SecurePCForensicDB, SQLCipherConnection, _find_sqlcipher_library
+        from securepc_pqc_crypto import SecurePCPQCVault
+
+        with tempfile.TemporaryDirectory(prefix="spc_test_v241_") as td:
+            # 1. Exact 31-byte embedded-NUL round-trip in SQLCipherConnection (historical chain safety)
+            lib_sc = _find_sqlcipher_library()
+            if lib_sc:
+                raw_sc = SQLCipherConnection(lib_sc, os.path.join(td, "raw_nul.db"), "22" * 32)
+                raw_sc.exec_script("CREATE TABLE t (id INTEGER PRIMARY KEY, dom TEXT);")
+                s_nul = "api.svc.example\x14\x03\x03\x00"
+                raw_sc.execute("INSERT INTO t (dom) VALUES (?)", (s_nul,))
+                got_nul = raw_sc.query("SELECT dom FROM t")[0]["dom"]
+                raw_sc.close()
+                self.assertEqual(got_nul, s_nul)
+                self.assertEqual(len(got_nul), len(s_nul))
+
+            # 2. Pre-hash NUL strip on new inserts + idx_events_summary cache invalidation
+            vault = SecurePCPQCVault(keys_dir=os.path.join(td, "keys"))
+            vault.ensure_initialized()
+            fdb = SecurePCForensicDB(db_path=os.path.join(td, "ev.db"), vault=vault, checkpoint_batch_size=5)
+            fdb.insert_event({
+                "direction": "OUTBOUND",
+                "scope": "PUBLIC",
+                "verdict": "ALLOWED",
+                "country_cc": "US",
+                "proto": "TCP",
+                "src_ip": "192.168.50.12",
+                "src_port": 51234,
+                "dst_ip": "198.51.100.20",
+                "dst_port": 443,
+                "domain": "clean.corp.example\x00",
+                "pid": 100,
+                "binary": "/usr/bin/curl",
+            })
+            c1 = fdb.get_summary_counts()
+            self.assertEqual(c1["total_events"], 1)
+            fdb.insert_event({
+                "direction": "OUTBOUND",
+                "scope": "LAN",
+                "verdict": "ALLOWED",
+                "country_cc": "LAN",
+                "proto": "TCP",
+                "src_ip": "192.168.50.12",
+                "src_port": 51235,
+                "dst_ip": "192.168.50.1",
+                "dst_port": 22,
+                "domain": "gw.corp.example",
+                "pid": 101,
+                "binary": "/usr/bin/ssh",
+            })
+            c2 = fdb.get_summary_counts()
+            self.assertEqual(c2["total_events"], 2)
+            self.assertTrue(fdb.verify_chain()["valid"])
+            fdb.close()
+
+            # 3. Verify Python 3.9 PEP 604 `from __future__ import annotations` compliance across all bin modules
+            for fn in os.listdir(BIN_DIR):
+                if fn.endswith(".py") or fn == "securepc-admin-helper":
+                    with open(os.path.join(BIN_DIR, fn), "r", encoding="utf-8") as _fh:
+                        src_txt = _fh.read()
+                    if "from __future__ import annotations" not in src_txt:
+                        tree = ast.parse(src_txt, filename=fn)
+                        for n in ast.walk(tree):
+                            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                anns = [a.annotation for a in (list(n.args.args) + list(n.args.kwonlyargs)) if a.annotation]
+                                if n.returns:
+                                    anns.append(n.returns)
+                                has_bitor = any(isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr) for a in anns for sub in ast.walk(a))
+                                self.assertFalse(has_bitor, f"{fn}:{n.lineno} missing __future__ annotations for X | Y")
+
+            # 4. Verify OPSEC sanitization hook strips PNG ancillary tEXt chunks cleanly
+            hook_path = os.path.join(os.path.dirname(BIN_DIR), "scripts", "opsec-sanitize-hook.py")
+            spec_hk = importlib.util.spec_from_file_location("spc_opsec_hk", hook_path)
+            hk_mod = importlib.util.module_from_spec(spec_hk)
+            spec_hk.loader.exec_module(hk_mod)
+
+            def _mk_chunk(ctype: bytes, body: bytes) -> bytes:
+                return struct.pack(">I", len(body)) + ctype + body + struct.pack(">I", zlib.crc32(ctype + body) & 0xFFFFFFFF)
+
+            ihdr = _mk_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            txt_c = _mk_chunk(b"tEXt", b"Comment\x00SensitiveHostMetadata")
+            idat = _mk_chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+            iend = _mk_chunk(b"IEND", b"")
+            dirty_png = b"\x89PNG\r\n\x1a\n" + ihdr + txt_c + idat + iend
+            clean_png, stripped = hk_mod.strip_png_ancillary_chunks(dirty_png)
+            self.assertTrue(stripped)
+            self.assertNotIn(b"SensitiveHostMetadata", clean_png)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

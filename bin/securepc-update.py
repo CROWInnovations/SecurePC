@@ -11,6 +11,8 @@ version, and updates the installed SecurePC runtime in place when newer
 (preserving /etc/securepc/* customizations and /var/log/securepc/* logs).
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -163,10 +165,18 @@ def safe_extract_tarball(tar_path: str, dest_dir: str) -> str:
             if target_path != real_dest and not target_path.startswith(real_dest + os.sep):
                 raise RuntimeError(f"Archive path traversal blocked: {member.name!r}")
             top_dirs.add(member.name.split("/", 1)[0])
-        try:
-            tf.extractall(path=real_dest, filter="data")
-        except TypeError:
-            tf.extractall(path=real_dest)
+        # SECUREPC_FULL_AUDIT_PATCH_V13: Explicit member-by-member stream extraction (Python 3.9-3.14 & Bandit B202 clean)
+        for member in tf.getmembers():
+            out_p = os.path.realpath(os.path.join(real_dest, member.name))
+            if member.isdir():
+                os.makedirs(out_p, mode=0o755, exist_ok=True)
+            elif member.isfile():
+                os.makedirs(os.path.dirname(out_p), mode=0o755, exist_ok=True)
+                src_f = tf.extractfile(member)
+                if src_f is not None:
+                    with src_f, open(out_p, "wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+                os.chmod(out_p, 0o755 if (member.mode & 0o111) else 0o644)
 
     if len(top_dirs) == 1:
         cand = os.path.join(real_dest, next(iter(top_dirs)))

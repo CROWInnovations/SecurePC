@@ -198,7 +198,7 @@
   $("topShield")?.addEventListener("click", jumpToActiveFirewallAlerts);
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "2.4.0";
+  const BOOT_UI_VERSION = "2.4.1";
   let updateInProgress = false;
   let reloadScheduled = false;
 
@@ -307,6 +307,7 @@
 
     $("footLeft").textContent = `Service Running · Enforcing (${st.backend || "nftables"}) · NFQUEUE Bypass Active · ${dbc.total_events || 0} Events`;
     $("footRight").textContent = `${st.db_backend || "SQLCipher"} · ${kemShort}+X448 · ${sigShort}${dualTag} · 239 CC Tracked`;
+    if (st.system_meta) renderAboutSystemMeta(st); // SECUREPC_LIVE_OS_VERIFY_V13
   }
 
   function drawSparkline() {
@@ -795,7 +796,7 @@
     });
   }
 
-  async function loadBlockedView(forceMode) {
+  async function loadBlockedView(forceMode = "") {
     if (typeof forceMode === "string" && forceMode) {
       state.blockedMode = forceMode;
     }
@@ -2444,12 +2445,29 @@
     if ($("abtUpdateSub")) {
       $("abtUpdateSub").textContent = m.last_update_datetime || "—";
     }
+    const osDisp = m.os_display || m.os_pretty || m.os_sysname || "Linux";
+    const kRel = m.kernel_release || "";
+    const archStr = m.arch ? ` (${m.arch})` : "";
+    const actBe = String(st.backend || m.active_backend || "nftables").toLowerCase();
+    if ($("aboutOsPill")) {
+      $("aboutOsPill").textContent = kRel
+        ? `${osDisp.toUpperCase()} · KERNEL ${kRel}${archStr}`
+        : `${osDisp.toUpperCase()}${archStr}`;
+      $("aboutOsPill").title = `Verified via /etc/os-release & uname: ${osDisp} · Kernel ${kRel}${archStr} · Host ${m.hostname || "localhost"}`;
+    }
+    if ($("aboutFwPill")) {
+      $("aboutFwPill").textContent = actBe === "iptables"
+        ? "KERNEL IPTABLES + IPSET + NFQUEUE"
+        : (actBe === "solaris_ipf" ? "KERNEL PACKET FILTER (PF)" : "KERNEL NFTABLES + NFQUEUE");
+    }
     if ($("abtHostUptime")) {
-      $("abtHostUptime").textContent = m.daemon_uptime_sec ? `Active · ${fmtUptimeShort(m.daemon_uptime_sec)}` : "Active · Enforcing";
+      $("abtHostUptime").textContent = osDisp;
+      $("abtHostUptime").title = `${osDisp} · Kernel ${kRel}${archStr}`;
     }
     if ($("abtHostSub")) {
-      $("abtHostSub").textContent = `${m.hostname || "localhost"} · Linux ${(m.kernel_release || "").split("-")[0] || "kernel"}`;
-      $("abtHostSub").title = `${m.os_pretty || "Linux"} · Kernel ${m.kernel_release || ""}`;
+      const upTxt = m.daemon_uptime_sec ? fmtUptimeShort(m.daemon_uptime_sec) : "active";
+      $("abtHostSub").textContent = `${m.hostname || "localhost"} · ${kRel || "kernel"}${archStr} · ${upTxt}`;
+      $("abtHostSub").title = `${osDisp} · Kernel ${kRel}${archStr} · Backend ${actBe} · Daemon ${upTxt}`;
     }
     if ($("abtPolicySummary")) {
       const wlCnt = Number(st.whitelist_count || 0) + Number((st.temp_rules || []).length);
@@ -2644,11 +2662,20 @@
     }
   }
 
-  async function pullUpdateFromGithub(force = false) {
+  async function pullUpdateFromGithub(force = false) { // SECUREPC_UPDATER_IPC_PATCH_V12
     const label = force ? "Pull & reinstall SecurePC directly from https://github.com/CROWInnovations/SecurePC via Polkit?" : "Pull & install the newer SecurePC release from https://github.com/CROWInnovations/SecurePC via Polkit? Existing /etc/securepc configs, PQC keys, and logs are preserved.";
     if (!confirm(label)) return;
     const targetVer = ($("updRemoteVer")?.textContent || "").replace(/^v/i, "").trim();
     const startVer = String((state.status && state.status.version) || BOOT_UI_VERSION);
+    let startConsolePid = 0;
+    try {
+      const ping0 = await fetch(`/api/v1/console_ping?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+      if (ping0.ok) {
+        const pj0 = await ping0.json();
+        startConsolePid = Number(pj0.console_pid || 0);
+      }
+    } catch (_) {}
+
     updateInProgress = true;
     $("updStatusBadge").textContent = "PULLING FROM GITHUB…";
     $("updStatusBadge").className = "badge b-flagged";
@@ -2656,43 +2683,39 @@
     $("btnInstallUpdate").disabled = true;
     $("btnForceUpdate").disabled = true;
 
-    // Parallel live status watcher: detects immediately when daemon restarts onto targetVer
-    // even while post-install doctor check or console hot-swap is completing!
-    const watchTimer = setInterval(async () => {
-      try {
-        const r = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
-        if (!r.ok) return;
-        const j = await r.json();
-        const v = j && j.ok && j.data && j.data.version ? String(j.data.version) : "";
-        if (v && ((targetVer && v === targetVer && v !== startVer) || (!force && v !== startVer))) {
-          clearInterval(watchTimer);
-          updateInProgress = false;
-          triggerConsoleAutoReload(v);
-        }
-      } catch (_) {}
-    }, 1500);
-
     try {
       const res = await apiAction(force ? "update-force" : "update", []);
-      clearInterval(watchTimer);
       if (reloadScheduled) return;
-      // Wait past the 2.5s post-install detached console hot-swap window
       if (res.ok || res.network_restart) {
         $("updStatusBadge").textContent = "FINALIZING & RELOADING…";
         $("updStatusBadge").className = "badge b-allowed";
-        $("updComparison").innerHTML = `<span class="emerald">Install finished — waiting for Console hot-swap and reloading…</span>`;
-        await new Promise((r) => setTimeout(r, 3100));
+        $("updComparison").innerHTML = `<span class="emerald">Install finished — waiting for Console &amp; IPC hot-swap and reloading…</span>`;
         let finalVer = targetVer || startVer;
-        for (let attempt = 0; attempt < 10; attempt++) {
+        let swapped = false;
+        const deadline = Date.now() + 12000;
+        // Wait past the 2.5s post-install detached console hot-swap until the NEW console PID & IPC socket are both ready
+        await new Promise((r) => setTimeout(r, 2700));
+        while (Date.now() < deadline) {
           try {
-            const stRes = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
-            if (stRes.ok) {
-              const sj = await stRes.json();
-              if (sj && sj.ok && sj.data && sj.data.version) finalVer = String(sj.data.version);
-              break;
+            const pRes = await fetch(`/api/v1/console_ping?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+            const sRes = await fetch(`/api/v1/status?_=${Date.now()}`, { credentials: "same-origin", cache: "no-store" });
+            if (sRes.ok) {
+              const sj = await sRes.json();
+              const pj = pRes.ok ? await pRes.json() : {};
+              const newPid = Number(pj.console_pid || 0);
+              if (sj && sj.ok && sj.data && sj.data.version) {
+                finalVer = String(sj.data.version);
+                if (!startConsolePid || !newPid || newPid !== startConsolePid) {
+                  swapped = true;
+                  break;
+                }
+              }
             }
           } catch (_) {}
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 450));
+        }
+        if (!swapped) {
+          await new Promise((r) => setTimeout(r, 800));
         }
         updateInProgress = false;
         triggerConsoleAutoReload(finalVer);
@@ -2701,7 +2724,6 @@
         await checkGithubUpdates(true);
       }
     } finally {
-      clearInterval(watchTimer);
       updateInProgress = false;
       $("btnForceUpdate").disabled = false;
     }

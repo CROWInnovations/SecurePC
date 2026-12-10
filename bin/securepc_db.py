@@ -11,6 +11,8 @@ Maintains a SHA-512 hash chain sealed with NIST FIPS 204 ML-DSA-87 signatures.
 Falls back cleanly to AES-256-GCM payload-encrypted sqlite3 if libsqlcipher is absent.
 """
 
+from __future__ import annotations
+
 import base64
 import csv
 import ctypes
@@ -46,15 +48,33 @@ SQLITE_OPEN_FULLMUTEX = 0x00010000
 SQLITE_TRANSIENT = ctypes.c_void_p(-1)
 
 
-def _find_sqlcipher_library() -> Optional[str]:
+def _find_sqlcipher_library() -> Optional[str]:  # SECUREPC_FULL_AUDIT_PATCH_V13
+    import glob as _glob
     candidates = [
         "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.2",
-        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.2",
+        "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.1",
         "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.0",
-        "/usr/lib/libsqlcipher.so.2",
-        "/usr/lib/libsqlcipher.so.0",
+        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.2",
+        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.1",
+        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.0",
+        "/usr/lib64/libsqlcipher.so.2",
+        "/usr/lib64/libsqlcipher.so.1",
         "/usr/lib64/libsqlcipher.so.0",
+        "/usr/lib64/libsqlcipher.so",
+        "/usr/lib/libsqlcipher.so.2",
+        "/usr/lib/libsqlcipher.so.1",
+        "/usr/lib/libsqlcipher.so.0",
+        "/usr/lib/libsqlcipher.so",
     ]
+    for pat in (
+        "/usr/lib/*-linux-*/libsqlcipher.so*",
+        "/usr/lib64/libsqlcipher.so*",
+        "/usr/lib/libsqlcipher.so*",
+        "/usr/local/lib*/libsqlcipher.so*",
+    ):
+        for hit in sorted(_glob.glob(pat), reverse=True):
+            if hit not in candidates:
+                candidates.append(hit)
     for path in candidates:
         if os.path.isfile(path):
             return path
@@ -129,7 +149,7 @@ class SQLCipherConnection:
         L.sqlite3_column_type.argtypes = [ctypes.c_void_p, ctypes.c_int]
         L.sqlite3_column_type.restype = ctypes.c_int
         L.sqlite3_column_text.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        L.sqlite3_column_text.restype = ctypes.c_char_p
+        L.sqlite3_column_text.restype = ctypes.c_void_p  # SECUREPC_UPDATER_IPC_PATCH_V12
         L.sqlite3_column_int64.argtypes = [ctypes.c_void_p, ctypes.c_int]
         L.sqlite3_column_int64.restype = ctypes.c_int64
         L.sqlite3_column_double.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -221,8 +241,10 @@ class SQLCipherConnection:
                             nbytes = self._lib.sqlite3_column_bytes(stmt, i)
                             rec[name] = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
                         else:
-                            raw = self._lib.sqlite3_column_text(stmt, i)
-                            rec[name] = raw.decode("utf-8", errors="replace") if raw is not None else ""
+                            ptr = self._lib.sqlite3_column_text(stmt, i)
+                            nbytes = self._lib.sqlite3_column_bytes(stmt, i)
+                            raw = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
+                            rec[name] = raw.decode("utf-8", errors="replace")
                     rows.append(rec)
                 elif rc == SQLITE_DONE:
                     break
@@ -310,6 +332,7 @@ CREATE INDEX IF NOT EXISTS idx_events_src_ip ON events(src_ip);
 CREATE INDEX IF NOT EXISTS idx_events_domain ON events(domain);
 CREATE INDEX IF NOT EXISTS idx_events_pid ON events(pid);
 CREATE INDEX IF NOT EXISTS idx_events_sha256 ON events(sha256);
+CREATE INDEX IF NOT EXISTS idx_events_summary ON events(scope, verdict, direction);
 
 CREATE TABLE IF NOT EXISTS audit_checkpoints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -394,6 +417,7 @@ class SecurePCForensicDB:
         self._pending_since_cp = 0
         self._last_cp_time = time.time()
         self._last_prune_time = time.time()
+        self._summary_cache: Optional[tuple[float, dict[str, Any]]] = None
         self._open()
 
     def _open(self) -> None:
@@ -454,6 +478,9 @@ class SecurePCForensicDB:
             "cmdline": str(ev.get("cmdline") or "")[:320],
             "note": str(ev.get("note") or "")[:240],
         }
+        for _k, _v in list(rec.items()):
+            if isinstance(_v, str) and "\x00" in _v:
+                rec[_k] = _v.replace("\x00", "")
         rec["row_hash"] = _compute_row_hash(rec)
 
         with self._lock:
@@ -476,6 +503,7 @@ class SecurePCForensicDB:
                 ),
             )
             self._pending_since_cp += 1
+            self._summary_cache = None
             now = time.time()
             if self._pending_since_cp >= self.checkpoint_batch_size or (now - self._last_cp_time >= 60.0):
                 self.seal_checkpoint(force=False)
@@ -573,7 +601,9 @@ class SecurePCForensicDB:
 
                 # Verify live rows still present (rows older than retention pruning may be absent)
                 ev_rows = self._conn.query(
-                    "SELECT * FROM events WHERE id >= ? AND id <= ? ORDER BY id ASC",
+                    "SELECT id, ts_iso, direction, scope, verdict, category, country_cc, proto, "
+                    "src_ip, src_port, dst_ip, dst_port, domain, pid, binary, sha256, row_hash "
+                    "FROM events WHERE id >= ? AND id <= ? ORDER BY id ASC",
                     (int(cp["first_event_id"]), int(cp["last_event_id"])),
                 )
                 if len(ev_rows) == int(cp["event_count"]):
@@ -722,6 +752,9 @@ class SecurePCForensicDB:
         with self._lock:
             if not self._conn:
                 return {}
+            now_s = time.time()
+            if self._summary_cache is not None and (now_s - self._summary_cache[0]) < 3.0:
+                return dict(self._summary_cache[1])
             rows = self._conn.query(
                 "SELECT scope, verdict, direction, count(*) AS c FROM events GROUP BY scope, verdict, direction"
             )
@@ -746,7 +779,7 @@ class SecurePCForensicDB:
                 elif r["verdict"] == "FLAGGED":
                     flagged += c
             cp_row = self._conn.query("SELECT count(*) AS c FROM audit_checkpoints")
-            return {
+            res_counts = {
                 "total_events": tot,
                 "lan_events": lan_total,
                 "public_events": pub_total,
@@ -755,6 +788,8 @@ class SecurePCForensicDB:
                 "flagged_non_us": flagged,
                 "checkpoints": int(cp_row[0]["c"]) if cp_row else 0,
             }
+            self._summary_cache = (now_s, res_counts)
+            return dict(res_counts)
 
     def record_temp_rule(self, rule_type: str, target: str, minutes: int, reason: str = "") -> dict[str, Any]:
         now = time.time()

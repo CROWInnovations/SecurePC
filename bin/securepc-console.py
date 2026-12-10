@@ -11,6 +11,8 @@ telemetry from /run/securepc/control.sock via SSE, and routes privileged actions
 through Polkit (pkexec) to /usr/local/lib/securepc/bin/securepc-admin-helper.
 """
 
+from __future__ import annotations
+
 import argparse
 import http.cookies
 import http.server
@@ -19,6 +21,7 @@ import mimetypes
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -143,9 +146,9 @@ class ConsoleServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address, handler_cls, token: str):
+    def __init__(self, server_address, handler_cls, token: str, csrf_token: str = ""):
         self.auth_token = token
-        self.csrf_token = secrets.token_urlsafe(24)
+        self.csrf_token = csrf_token or secrets.token_urlsafe(24)  # SECUREPC_UPDATER_IPC_PATCH_V12
         self._boot_lock = threading.Lock()
         self._boot_nonces: dict[str, float] = {}
         super().__init__(server_address, handler_cls)
@@ -391,7 +394,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, ipc_call("policy_files"))
             return
         if path == "/api/v1/db_verify":
-            self._send_json(200, ipc_call("db_verify", timeout=20.0))
+            self._send_json(200, ipc_call("db_verify", timeout=45.0))
             return
         if path == "/api/v1/privesc":
             params = {k: v[0] for k, v in qp.items() if k != "token" and v}
@@ -406,6 +409,17 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             if path == "/api/v1/access" and "access_op" not in params:
                 params["access_op"] = "query"
             self._send_json(200, ipc_call("system_twin", params, timeout=20.0))
+            return
+        if path == "/api/v1/console_ping":  # SECUREPC_UPDATER_IPC_PATCH_V12
+            ver_s = "0.0.0"
+            for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
+                if os.path.isfile(vf):
+                    try:
+                        ver_s = open(vf, "r", encoding="utf-8").readline().strip().lstrip("v")
+                        break
+                    except Exception:
+                        pass
+            self._send_json(200, {"ok": True, "console_pid": os.getpid(), "ui_version": ver_s}, set_cookie=set_ck)
             return
         if path == "/api/v1/update_check":
             updater = (
@@ -487,17 +501,23 @@ def main() -> int:
 
     cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "securepc")
     token_file = os.path.join(cache_dir, "console.token")
+    csrf_file = os.path.join(cache_dir, "console.csrf")
     port_file = os.path.join(cache_dir, "console.port")
     token = load_or_create_token(token_file)
+    csrf_token = load_or_create_token(csrf_file)
 
     port = args.port
     srv = None
-    for candidate in (port, port + 1, port + 2, 0):
+    # Retry primary requested port first across hot-swap window so open browser windows never drift ports
+    primary_tries = [port] * 12 + [port + 1, port + 2, 0]
+    for idx_try, candidate in enumerate(primary_tries):
         try:
-            srv = ConsoleServer(("127.0.0.1", candidate), ConsoleHandler, token=token)
+            srv = ConsoleServer(("127.0.0.1", candidate), ConsoleHandler, token=token, csrf_token=csrf_token)
             port = srv.server_address[1]
             break
         except OSError:
+            if idx_try < 11:
+                time.sleep(0.18)
             continue
     if srv is None:
         sys.stderr.write("ERROR: Unable to bind localhost console server.\n")
@@ -514,6 +534,11 @@ def main() -> int:
         print(f"SecurePC Offline Forensic Console listening on http://127.0.0.1:{port}/", flush=True)
         print(f"Authenticated URL: {url}", flush=True)
 
+    def _graceful_stop(_signum, _frame):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _graceful_stop)
+    signal.signal(signal.SIGINT, _graceful_stop)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

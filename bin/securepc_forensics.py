@@ -15,6 +15,8 @@ Performs 100% local, offline forensic triage on any Linux PID or binary:
   - Collapsible Flow Graph (nodes + edges) & strictly on-demand VirusTotal v3 lookup
 """
 
+from __future__ import annotations
+
 import datetime
 import glob
 import hashlib
@@ -145,7 +147,7 @@ def verify_binary_package(binary_path: str) -> dict[str, Any]:
                                 for line in mf:
                                     parts = line.strip().split(None, 1)
                                     if len(parts) == 2 and parts[1].lstrip("/") == rel:
-                                        mh = hashlib.md5()
+                                        mh = hashlib.md5(usedforsecurity=False)  # SECUREPC_FULL_AUDIT_PATCH_V13: FIPS-140-3 safe
                                         with open(candidate, "rb") as bf:
                                             for chunk in iter(lambda: bf.read(65536), b""):
                                                 mh.update(chunk)
@@ -159,12 +161,29 @@ def verify_binary_package(binary_path: str) -> dict[str, Any]:
                             break
                     break
         elif shutil.which("rpm"):
-            p = subprocess.run(["rpm", "-qf", clean_path], capture_output=True, text=True, timeout=2)
+            p = subprocess.run(["rpm", "-qf", real_path], capture_output=True, text=True, timeout=3)
             if p.returncode == 0 and p.stdout.strip():
                 pkg = p.stdout.strip().splitlines()[0]
                 res["package"] = pkg
-                res["status"] = "verified"
-                res["detail"] = f"Owned by RPM package '{pkg}'"
+                pv = subprocess.run(["rpm", "-Vf", real_path], capture_output=True, text=True, timeout=4)
+                if pv.returncode == 0:
+                    res["status"] = "verified"
+                    res["detail"] = f"Verified against RPM manifest ({pkg})"
+                else:
+                    res["status"] = "modified"
+                    res["detail"] = f"ALERT: On-disk binary differs from RPM manifest ({pkg})"
+        elif shutil.which("pacman"):
+            p = subprocess.run(["pacman", "-Qoq", real_path], capture_output=True, text=True, timeout=3)
+            if p.returncode == 0 and p.stdout.strip():
+                pkg = p.stdout.strip().splitlines()[0]
+                res["package"] = pkg
+                pv = subprocess.run(["pacman", "-Qkk", pkg], capture_output=True, text=True, timeout=4)
+                if pv.returncode == 0 and "0 altered files" in pv.stdout:
+                    res["status"] = "verified"
+                    res["detail"] = f"Verified against Pacman manifest ({pkg})"
+                else:
+                    res["status"] = "packaged"
+                    res["detail"] = f"Owned by Arch/Pacman package '{pkg}'"
     except Exception:
         pass
 

@@ -14,6 +14,8 @@ and fail-safe NFQUEUE inspection rulesets for:
   3. solaris_ipf - Solaris 11.4 `pf` (`pf.conf`) & illumos/Solaris `ipf` + `ippool`
 """
 
+from __future__ import annotations
+
 import argparse
 import ipaddress
 import os

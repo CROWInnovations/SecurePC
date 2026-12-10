@@ -18,6 +18,8 @@ Audits Linux endpoints for local privilege escalation (LPE) exposure:
      escapes, user-space targets, wildcards, and LD_PRELOAD/SETENV exposure.
 """
 
+from __future__ import annotations
+
 import datetime
 import grp
 import os

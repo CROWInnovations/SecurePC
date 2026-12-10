@@ -125,15 +125,24 @@ on_install_error() {
 trap on_install_error ERR
 
 echo "==> [1/8] Checking required system packages (firewall engine, openssl, python3, iproute2, rsyslog, logrotate, acl)..."
-install_missing_linux_pkgs() {
+install_missing_linux_pkgs() { # SECUREPC_FULL_AUDIT_PATCH_V13: Ubuntu/Debian, RHEL/Fedora, Arch, openSUSE, Alpine
     if command -v apt-get >/dev/null 2>&1; then
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
         command -v python3 >/dev/null 2>&1   || pkgs+=("python3")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("python3-cryptography")
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute2")
-        command -v rsyslogd >/dev/null 2>&1  || pkgs+=("rsyslog")
         command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
         command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || { apt-cache show pkexec >/dev/null 2>&1 && pkgs+=("pkexec") || pkgs+=("policykit-1"); }
+        if ! ls /usr/lib/*/libsqlcipher.so* /usr/lib/libsqlcipher.so* >/dev/null 2>&1; then
+            for _sc in libsqlcipher2 libsqlcipher1 libsqlcipher0; do
+                if apt-cache show "${_sc}" >/dev/null 2>&1; then
+                    pkgs+=("${_sc}")
+                    break
+                fi
+            done
+        fi
         if [ "${BACKEND_OPT}" = "iptables" ]; then
             command -v iptables >/dev/null 2>&1 || pkgs+=("iptables")
             command -v ipset >/dev/null 2>&1    || pkgs+=("ipset")
@@ -153,29 +162,41 @@ install_missing_linux_pkgs() {
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
         command -v python3 >/dev/null 2>&1   || pkgs+=("python3")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("python3-cryptography")
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute")
         command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
         command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || pkgs+=("polkit")
         command -v nft >/dev/null 2>&1       || pkgs+=("nftables")
+        ls /usr/lib64/libsqlcipher.so* /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher")
         if [ "${#pkgs[@]}" -gt 0 ]; then
-            dnf install -y "${pkgs[@]}"
+            dnf install -y "${pkgs[@]}" || true
         fi
     elif command -v yum >/dev/null 2>&1; then
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
         command -v python3 >/dev/null 2>&1   || pkgs+=("python3")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("python3-cryptography")
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute")
-        command -v iptables >/dev/null 2>&1  || pkgs+=("iptables")
-        command -v ipset >/dev/null 2>&1     || pkgs+=("ipset")
+        command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
+        command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || pkgs+=("polkit")
+        command -v nft >/dev/null 2>&1       || { command -v iptables >/dev/null 2>&1 || pkgs+=("iptables" "ipset"); }
+        ls /usr/lib64/libsqlcipher.so* /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher")
         if [ "${#pkgs[@]}" -gt 0 ]; then
-            yum install -y "${pkgs[@]}"
+            yum install -y "${pkgs[@]}" || true
         fi
     elif command -v pacman >/dev/null 2>&1; then
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
         command -v python3 >/dev/null 2>&1   || pkgs+=("python")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("python-cryptography")
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute2")
+        command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
+        command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || pkgs+=("polkit")
         command -v nft >/dev/null 2>&1       || pkgs+=("nftables")
+        ls /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher")
         if [ "${#pkgs[@]}" -gt 0 ]; then
             pacman -Sy --noconfirm "${pkgs[@]}"
         fi
@@ -183,10 +204,28 @@ install_missing_linux_pkgs() {
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
         command -v python3 >/dev/null 2>&1   || pkgs+=("python3")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("python3-cryptography")
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute2")
+        command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
+        command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || pkgs+=("polkit")
         command -v nft >/dev/null 2>&1       || pkgs+=("nftables")
+        ls /usr/lib64/libsqlcipher.so* /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher")
         if [ "${#pkgs[@]}" -gt 0 ]; then
-            zypper --non-interactive install "${pkgs[@]}"
+            zypper --non-interactive install "${pkgs[@]}" || true
+        fi
+    elif command -v apk >/dev/null 2>&1; then
+        local pkgs=()
+        command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
+        command -v python3 >/dev/null 2>&1   || pkgs+=("python3")
+        python3 -c "import cryptography" >/dev/null 2>&1 || pkgs+=("py3-cryptography")
+        command -v ss >/dev/null 2>&1        || pkgs+=("iproute2-ss")
+        command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
+        command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v nft >/dev/null 2>&1       || pkgs+=("nftables")
+        ls /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher-libs")
+        if [ "${#pkgs[@]}" -gt 0 ]; then
+            apk add --no-cache "${pkgs[@]}" || true
         fi
     fi
     return 0
@@ -586,8 +625,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
+Group=${LOG_GROUP}
 RuntimeDirectory=securepc
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/python3 -I -u ${DEST_BIN_DIR}/securepc-monitor.py
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
@@ -616,6 +657,7 @@ Wants=securepc-monitor.service
 [Service]
 Type=simple
 User=root
+Group=${LOG_GROUP}
 RuntimeDirectory=securepc
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
@@ -676,6 +718,10 @@ EOF
         /etc/systemd/system/securepc-geoip-update.service \
         /etc/systemd/system/securepc-geoip-update.timer
 
+    if [ -d /etc/tmpfiles.d ]; then  # SECUREPC_UPDATER_IPC_PATCH_V12
+        printf 'd /run/securepc 0750 root %s -\n' "${LOG_GROUP}" > /etc/tmpfiles.d/securepc.conf
+        chmod 0644 /etc/tmpfiles.d/securepc.conf
+    fi
     systemctl daemon-reload
     systemctl enable securepc-firewall.service securepc-monitor.service securepc-access-engine.service securepc-geoip-update.timer
 fi
@@ -687,6 +733,10 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl restart securepc-monitor.service
     systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
+    if [ -d /run/securepc ]; then
+        chown "root:${LOG_GROUP}" /run/securepc 2>/dev/null || true
+        chmod 0750 /run/securepc 2>/dev/null || true
+    fi
 
     _w=0
     while [ "${_w}" -lt 30 ]; do
@@ -805,16 +855,27 @@ for uid, pids in console_owners.items():
     pid_list_repr = repr(pids)
     delayed_code = (
         f"import os, signal, subprocess, time; "
-        f"time.sleep(2.5); "
-        f"[os.kill(p, signal.SIGTERM) for p in {pid_list_repr} if os.path.exists(f'/proc/{{p}}')]; "
-        f"time.sleep(0.35); "
+        f"time.sleep(2.2); "
+        f"pids={pid_list_repr}; "
+        f"[os.kill(p, signal.SIGTERM) for p in pids if os.path.exists(f'/proc/{{p}}')]; "
+        f"[(time.sleep(0.1)) for _ in range(25) if any(os.path.exists(f'/proc/{{p}}') for p in pids)]; "
+        f"[os.kill(p, signal.SIGKILL) for p in pids if os.path.exists(f'/proc/{{p}}')]; "
+        f"time.sleep(0.15); "
         f"subprocess.Popen(['/usr/bin/python3', '-I', {os.path.join(DEST_BIN, 'securepc-console.py')!r}, '--port', {port!r}], "
         f"stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)"
     )
     spawn_as_user(pw, ["/usr/bin/python3", "-I", "-c", delayed_code])
 PY_HOT
 else
+    # Non-systemd init fallback (Alpine OpenRC / Gentoo OpenRC / SysVinit / container)
+    mkdir -p /run/securepc
+    chown "root:${LOG_GROUP}" /run/securepc 2>/dev/null || true
+    chmod 0750 /run/securepc
     "${DEST_BIN_DIR}/enable-securepc-firewall.sh"
+    pkill -f "/usr/local/lib/securepc/bin/securepc-monitor.py" 2>/dev/null || true
+    pkill -f "/usr/local/lib/securepc/bin/securepc-access-engine.py" 2>/dev/null || true
+    nohup /usr/bin/python3 -I -u "${DEST_BIN_DIR}/securepc-monitor.py" >/dev/null 2>&1 &
+    nohup /usr/bin/python3 -I -u "${DEST_BIN_DIR}/securepc-access-engine.py" >/dev/null 2>&1 &
 fi
 
 echo ""

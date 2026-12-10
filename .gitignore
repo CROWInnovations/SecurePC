@@ -1,8 +1,13 @@
-# Runtime logs, caches, and host-specific state (never commit traffic logs)
+# Runtime logs, caches, databases, and host-specific state (never commit traffic logs)
 logs/
 rules/
 *.log
 *.jsonl
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 openssl-cert-cache.json
 
 # Python bytecode & virtual environments
@@ -12,8 +17,15 @@ __pycache__/
 .venv/
 venv/
 
-# Secrets & local environment overrides
+# Secrets, PQC envelopes, backups & local environment overrides
 .env
 .env.*
 *.pem
 *.key
+*.pqc.json
+*.pqc.json.bak
+*.bak
+*.tmp
+*.tmp-*
+.DS_Store
+opsec-deny.txt

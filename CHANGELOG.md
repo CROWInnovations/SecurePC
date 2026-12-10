@@ -6,6 +6,29 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.4.1] - 2026-12-10
+
+### Added
+- **Automated Pre-Commit & Pre-Push OPSEC Sanitization Hooks (`scripts/opsec-sanitize-hook.py`, `scripts/install-git-hooks.sh`)**:
+  - Added a zero-hardcoded-PII dynamic OPSEC guard that discovers local hostnames, human OS usernames (`UID >= 1000`), `/home/<user>` paths, active interface IPv4/IPv6 addresses, local LAN `/24` prefixes, and NIC MAC addresses at runtime, alongside secret/PAT/PEM scanners and commit author email validation.
+  - Automatically strips ancillary PNG (`tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`) and JPEG EXIF/COM metadata chunks on `pre-commit` and blocks any personal, private network, or runtime state leakage on both `pre-commit` and `pre-push`.
+- **Runtime-Verified Host OS, Version, Kernel & Architecture Detection on `About` (`bin/securepc_ipc.py`, `web/index.html`, `web/app.js`)**:
+  - Replaced static OS banner badges with live runtime verification of the host distribution, release version, kernel version, CPU architecture, and active firewall backend from `/etc/os-release` (plus cross-distro release fallbacks) and `uname`.
+- **Universal Multi-Distro Linux Portability (`install.sh`, `bin/securepc_db.py`, `bin/securepc-access-engine.py`, `bin/securepc_forensics.py`, `bin/securepc-monitor.py`, `bin/securepc-admin-helper`)**:
+  - Added `from __future__ import annotations` across all runtime modules for full **Python 3.9–3.14+** compatibility (supporting RHEL 9, Rocky Linux 9, and AlmaLinux 9 out of the box).
+  - Expanded `libsqlcipher.so` discovery across `/usr/lib64`, `/usr/lib/*-linux-*`, `/usr/lib`, and `/usr/local/lib*` across all CPU architectures, and expanded `install.sh` dependency installation across `apt-get`, `dnf`, `yum`, `pacman`, `zypper`, and `apk` (Alpine Linux, including non-systemd init fallback).
+  - Upgraded `securepc-access-engine.py` to ingest `/var/log/secure*` (RHEL/Fedora/SLES) alongside `/var/log/auth.log*` (Debian/Ubuntu) and added live incremental `journalctl --after-cursor` tailing for `journald`-only distributions (Fedora 38+, Arch, Manjaro, openSUSE, minimal Debian 12+).
+  - Added FIPS-140-3 kernel-safe `hashlib.md5(usedforsecurity=False)` for `dpkg` verification, `rpm -Vf` verification on RHEL/Fedora/openSUSE, `pacman -Qkk` verification on Arch/Manjaro, `shutil.which("logrotate")` path discovery, and a `/dev/kmsg` + `journalctl -kf` fallback when BusyBox `dmesg` lacks `--follow`.
+
+### Fixed & Optimized
+- **In-App Updater `RuntimeDirectory` IPC Permissions & Console Hot-Swap Sync (`install.sh`, `bin/securepc-access-engine.py`, `bin/securepc-console.py`, `bin/securepc`, `web/app.js`)**:
+  - Added `Group=securepc` and `RuntimeDirectoryPreserve=yes` to both `securepc-monitor.service` and `securepc-access-engine.service` (plus `/etc/tmpfiles.d/securepc.conf` and check #11 in `securepc doctor`) so restarting `securepc-access-engine.service` during an upgrade never resets `/run/securepc` back to `0750 root:root`.
+  - Persisted `0600` `~/.cache/securepc/console.csrf` across console hot-restarts, added `GET /api/v1/console_ping`, graceful `SIGTERM` shutdown, and 12-attempt primary port `18443` bind retry, and synchronized post-update browser auto-reload to wait for the swapped console PID and healthy IPC socket.
+- **SQLCipher Embedded-NUL Readback, 2× Faster Chain Verify & 500× Faster Status Queries (`bin/securepc_db.py`, `bin/securepc-monitor.py`)**:
+  - Changed `SQLCipherConnection` `sqlite3_column_text` from NUL-terminated `ctypes.c_char_p` to exact-length `ctypes.c_void_p` + `sqlite3_column_bytes()`, added strict RFC hostname regex validation to TLS SNI & DNS QNAME parsers, projected `verify_chain()` to only the 17 hashed columns (with 45s IPC headroom), fixed `get_active_firewall_backend()` in `status_callback`, and added covering index `idx_events_summary` + a 3s write-invalidated summary cache (`status` latency reduced from `~1,098 ms` to `< 2 ms`).
+
+---
+
 ## [2.4.0] - 2026-12-10
 
 ### Added

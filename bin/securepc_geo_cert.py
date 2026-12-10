@@ -18,6 +18,8 @@ Identifies:
        - ALLOWED US traffic: United States IPs with US/gTLD domains & certs.
 """
 
+from __future__ import annotations
+
 import bisect
 import ipaddress
 import json
@@ -32,7 +34,7 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAR_LIB_DIR = "/var/lib/securepc"
 LOG_DIR_VAR = "/var/log/securepc"
-SECUREPC_VERSION = "2.4.0"
+SECUREPC_VERSION = "2.4.1"
 for _vf in ("/usr/local/lib/securepc/VERSION", os.path.join(BASE_DIR, "VERSION")):
     if os.path.isfile(_vf):
         try:

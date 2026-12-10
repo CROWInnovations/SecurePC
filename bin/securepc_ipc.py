@@ -195,7 +195,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "2.4.0",
+        version: str = "2.4.1",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
     ):
         self.sock_path = sock_path
@@ -965,14 +965,61 @@ class SecurePCIPCServer:
             except OSError:
                 pass
 
-        os_pretty = "Linux"
-        if os.path.isfile("/etc/os-release"):
+        # SECUREPC_LIVE_OS_VERIFY_V13: Multi-source live OS, version, kernel & arch verification (never hardcoded)
+        sysname = platform.system() or "Linux"
+        arch = platform.machine() or ""
+        os_pretty = ""
+        os_name = ""
+        os_ver_id = ""
+        os_id = ""
+        for osr_path in ("/etc/os-release", "/usr/lib/os-release"):
+            if os.path.isfile(osr_path):
+                try:
+                    _kv: dict[str, str] = {}
+                    with open(osr_path, "r", encoding="utf-8", errors="replace") as f:
+                        for ln in f:
+                            s_ln = ln.strip()
+                            if "=" in s_ln and not s_ln.startswith("#"):
+                                _k, _v = s_ln.split("=", 1)
+                                _kv[_k.strip()] = _v.strip().strip('"').strip("'")
+                    os_pretty = _kv.get("PRETTY_NAME", "")
+                    os_name = _kv.get("NAME", "")
+                    os_ver_id = _kv.get("VERSION_ID", "") or _kv.get("VERSION", "")
+                    os_id = _kv.get("ID", "")
+                    if os_pretty or os_name:
+                        break
+                except Exception:
+                    pass
+        if not os_pretty:
+            if sysname == "SunOS" and os.path.isfile("/etc/release"):
+                try:
+                    os_pretty = open("/etc/release", "r", encoding="utf-8", errors="replace").readline().strip()
+                except Exception:
+                    pass
+            else:
+                for _fb in ("/etc/redhat-release", "/etc/system-release", "/etc/SuSE-release", "/etc/alpine-release", "/etc/arch-release", "/etc/debian_version"):
+                    if os.path.isfile(_fb):
+                        try:
+                            _l1 = open(_fb, "r", encoding="utf-8", errors="replace").readline().strip()
+                            if _fb.endswith("debian_version") and _l1:
+                                os_pretty = f"Debian GNU/Linux {_l1}"
+                            elif _fb.endswith("alpine-release") and _l1:
+                                os_pretty = f"Alpine Linux {_l1}"
+                            elif _fb.endswith("arch-release"):
+                                os_pretty = "Arch Linux"
+                            elif _l1:
+                                os_pretty = _l1
+                            if os_pretty:
+                                break
+                        except Exception:
+                            pass
+        os_pretty = os_pretty or os_name or sysname
+        os_display = f"{os_pretty} {os_ver_id}".strip() if (os_ver_id and os_ver_id not in os_pretty) else os_pretty
+        active_be = "nftables"
+        if os.path.isfile("/var/lib/securepc/active-backend"):
             try:
-                with open("/etc/os-release", "r", encoding="utf-8", errors="replace") as f:
-                    for ln in f:
-                        if ln.startswith("PRETTY_NAME="):
-                            os_pretty = ln.split("=", 1)[1].strip().strip('"')
-                            break
+                with open("/var/lib/securepc/active-backend", "r", encoding="utf-8") as _abf:
+                    active_be = _abf.read().strip() or active_be
             except Exception:
                 pass
 
@@ -997,8 +1044,14 @@ class SecurePCIPCServer:
             "last_update_datetime": fmt_dt(eff_upd_ep),
             "daemon_started_datetime": fmt_dt(int(self._daemon_started_epoch)),
             "daemon_uptime_sec": max(1, int(now - self._daemon_started_epoch)),
-            "kernel_release": platform.release(),
+            "os_sysname": sysname,
+            "os_id": os_id,
             "os_pretty": os_pretty,
+            "os_version_id": os_ver_id,
+            "os_display": os_display,
+            "kernel_release": platform.release(),
+            "arch": arch,
+            "active_backend": active_be,
             "hostname": socket.gethostname(),
         }
         self._sys_meta_cache = (now, meta)
