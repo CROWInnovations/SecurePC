@@ -547,15 +547,17 @@ html, body {
   flex-wrap: wrap;
 }
 .graph-panel {
-  flex: 1.35 1 0;
-  min-height: 220px;
+  flex: 1 1 auto;
+  min-height: 280px;
   border-color: rgba(244,63,94,0.4);
 }
 .graph-stage {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
-  padding: 10px;
+  overflow: hidden;
+  padding: 0;
+  position: relative;
+  cursor: grab;
   background: radial-gradient(circle at 25% 20%, #0d1827 0%, #070b12 80%);
 }
 .graph-legend {
@@ -577,8 +579,8 @@ html, body {
 .dot-amber { background: var(--amber-bright); }
 
 .forensics-bottom-grid {
-  flex: 1 1 0;
-  min-height: 170px;
+  flex: 0 0 clamp(165px, 23vh, 225px);
+  min-height: 155px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -1221,20 +1223,22 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   color: var(--cyan);
   border: 1px solid rgba(56, 189, 248, 0.45);
 }
-.access-pane-scroll {
-  overflow-y: auto;
-  overflow-x: hidden;
+.access-pane-full {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   display: none;
   flex-direction: column;
-  gap: 8px;
-  padding-bottom: 6px;
+  gap: 6px;
 }
-.access-pane-scroll.active {
+.access-pane-full.active {
   display: flex;
 }
 .access-ctrl-bar {
+  flex: 0 0 auto;
   justify-content: space-between;
-  padding-bottom: 6px;
+  padding-bottom: 5px;
   border-bottom: 1px solid var(--border);
 }
 .input-dt {
@@ -1259,63 +1263,260 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   border-color: rgba(0, 224, 112, 0.35);
   justify-content: center;
 }
+
+/* FULL-HEIGHT SPLIT WORKSPACE: LEFT AUTO-HEIGHT MAP + RESIZER + RIGHT SINGLE-GRAPH SCROLL DOCK */
+.access-split-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  overflow: hidden;
+}
 .access-topo-card {
+  flex: 1 1 0;
+  min-width: 300px;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-color: rgba(56, 189, 248, 0.42);
+}
+.access-topo-hdr {
   flex: 0 0 auto;
-  border-color: rgba(56, 189, 248, 0.4);
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acc-view-Seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: rgba(6, 11, 19, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.28);
 }
 .access-topo-stage {
+  flex: 1 1 auto;
   width: 100%;
-  min-height: 270px;
-  max-height: 390px;
-  overflow: auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   background: radial-gradient(circle at 20% 25%, #0d1829 0%, #070b12 85%);
-  padding: 6px;
+  padding: 0;
+  cursor: grab;
+  position: relative;
 }
-.acc-topo-node {
-  cursor: pointer;
-  transition: opacity 0.15s ease;
+.access-topo-stage.grabbing,
+.graph-stage.grabbing {
+  cursor: grabbing;
+  user-select: none;
 }
-.acc-topo-node:hover rect.acc-node-box {
-  stroke-width: 2.1px;
-  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.4));
+.access-topo-stage.box-select-mode,
+.graph-stage.box-select-mode {
+  cursor: crosshair;
+  user-select: none;
 }
-.acc-topo-dimmed {
-  opacity: 0.25;
+
+/* DRAGGABLE VERTICAL RESIZE SPLITTER */
+.access-split-resizer {
+  flex: 0 0 9px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
 }
-.access-charts-grid {
+.access-split-resizer::after {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.28);
+  transition: background 0.15s ease, height 0.15s ease;
+}
+.access-split-resizer:hover::after,
+.access-split-resizer.resizing::after {
+  background: var(--cyan);
+  height: 76px;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+}
+
+/* RIGHT SINGLE-COLUMN SCROLLABLE ANALYTICS DOCK (TIGHT CONTENT-FITTED GRAPH HEIGHTS) */
+.access-side-dock {
+  flex: 0 0 415px;
+  width: 415px;
+  min-width: 285px;
+  max-width: 68vw;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: hidden;
+}
+.access-dock-hdr {
   flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: 1.35fr 1fr 1fr;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.access-dock-hdr .acc-view-Seg {
+  width: 100%;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.access-dock-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  padding-right: 4px;
+  padding-bottom: 4px;
 }
-@media (max-width: 1150px) {
-  .access-charts-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.access-chart-card {
-  min-height: 215px;
-  max-height: 250px;
+/* Each graph/chart card wraps its actual data snugly — zero stretched blank space */
+.access-dock-card {
+  flex: 0 0 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
+.access-dock-card .subcard-hdr {
+  padding: 5px 9px;
+}
+.access-timeline-body {
+  padding: 5px 8px 4px !important;
+}
+.access-timeline-body svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 154px;
+}
+.access-dock-scroll.dock-single-focus .access-timeline-body svg {
+  max-height: 215px;
+}
+
+/* MULTI-CARD SELECTION BAR & HIGHLIGHT STATES (SHARED BY ACCESS & FORENSICS MAPS) */
+.map-sel-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(250, 204, 21, 0.1);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+.acc-topo-node,
+.fg-node {
+  cursor: grab;
+  transition: opacity 0.15s ease;
+}
+.acc-topo-node.dragging,
+.fg-node.dragging {
+  cursor: grabbing;
+}
+.acc-topo-node.dragging rect.acc-node-box,
+.acc-topo-node:hover rect.acc-node-box,
+.fg-node.dragging rect.fg-card-rect,
+.fg-node:hover rect.fg-card-rect {
+  stroke-width: 2.2px;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.45));
+}
+.acc-topo-node.card-selected rect.acc-node-box,
+.fg-node.card-selected rect.fg-card-rect {
+  stroke: #facc15 !important;
+  stroke-width: 2.5px !important;
+  filter: drop-shadow(0 0 8px rgba(250, 204, 21, 0.58));
+}
+.acc-collapse-btn,
+.fg-collapse-btn,
+.acc-expand-port,
+.fg-expand-port {
+  cursor: pointer;
+}
+.acc-collapse-btn:hover rect,
+.fg-collapse-btn:hover rect {
+  stroke: #38bdf8;
+  stroke-width: 1.6px;
+}
+.acc-expand-port:hover circle,
+.acc-expand-port:hover rect,
+.fg-expand-port:hover circle,
+.fg-expand-port:hover rect {
+  stroke: #fef08a;
+  stroke-width: 2px;
+  filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.75));
+}
+.acc-key-lbl {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--cyan);
+  letter-spacing: 0.5px;
+}
+.access-map-legend {
+  flex: 0 0 auto;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+.acc-chart-key {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 3px 9px;
+  background: rgba(7, 12, 20, 0.78);
+  border-bottom: 1px solid rgba(26, 46, 56, 0.6);
+  font-family: var(--font-mono);
+  font-size: 9.6px;
+  color: var(--text-secondary);
+}
+.acc-chart-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.acc-sw {
+  display: inline-block;
+  width: 9px;
+  height: 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.acc-topo-dimmed,
+.fg-dimmed {
+  opacity: 0.2;
+}
 .access-chart-body {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
   overflow: hidden;
 }
 .access-bars-scroll {
+  max-height: 215px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
+}
+.access-dock-scroll.dock-single-focus .access-bars-scroll {
+  max-height: calc(100vh - 250px);
 }
 .acc-bar-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 4px 6px;
+  gap: 2px;
+  padding: 4px 7px;
   border-radius: 5px;
   background: rgba(10, 16, 26, 0.65);
   border: 1px solid rgba(26, 46, 56, 0.55);
@@ -1330,13 +1531,14 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11.2px;
+  font-size: 11px;
+  line-height: 1.25;
 }
 .acc-bar-track {
-  height: 7px;
+  height: 6px;
   width: 100%;
   background: #060a10;
-  border-radius: 4px;
+  border-radius: 3px;
   overflow: hidden;
   display: flex;
 }
@@ -1349,7 +1551,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .acc-bar-sub {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 9.8px;
+  line-height: 1.2;
   color: var(--text-secondary);
   font-family: var(--font-mono);
 }
@@ -1360,12 +1563,88 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   fill: rgba(56, 189, 248, 0.09);
 }
 .access-ledger-card {
+  display: flex;
+  flex-direction: column;
   flex: 0 0 auto;
-  min-height: 230px;
-  max-height: 360px;
+}
+.access-ledger-card .pane-scroll {
+  flex: 0 0 auto;
+  max-height: 255px;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  border-radius: 0;
+}
+.access-dock-scroll.dock-single-focus .access-ledger-card {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.access-dock-scroll.dock-single-focus .access-ledger-card .pane-scroll {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+/* POP-OUT MULTI-MONITOR FULL-SCREEN RESIZABLE MAP WINDOW (?popout=access|forensics) */
+.popout-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #08101c;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.45);
+}
+body.popout-map-mode > .topbar,
+body.popout-map-mode > .kpi-strip,
+body.popout-map-mode > .deck-bar,
+body.popout-map-mode > .tab-strip,
+body.popout-map-mode > .statusbar,
+body.popout-map-mode > .footer-bar,
+body.popout-map-mode .deck-tools,
+body.popout-map-mode .access-ctrl-bar,
+body.popout-map-mode .access-kpi-row,
+body.popout-map-mode .access-split-resizer,
+body.popout-map-mode .access-side-dock,
+body.popout-map-mode .forensics-bar,
+body.popout-map-mode .forensics-bottom-grid,
+body.popout-map-mode #btnAccPopout,
+body.popout-map-mode #btnAccToggleDock,
+body.popout-map-mode #btnFgPopout {
+  display: none !important;
+}
+body.popout-map-mode .popout-topbar {
+  display: flex !important;
+}
+body.popout-map-mode .deck-frame {
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+}
+body.popout-map-mode .tab-pane {
+  padding: 4px;
+}
+body.popout-map-mode.popout-forensics #pane-forensics.active {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+body.popout-map-mode.popout-forensics #forensicsMapCard {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
+body.popout-map-mode.popout-forensics #flowGraphStage {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100% !important;
+}
+
 .hidden {
   display: none !important;
 }

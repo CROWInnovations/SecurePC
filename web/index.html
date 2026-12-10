@@ -12,12 +12,33 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <!-- POP-OUT MULTI-MONITOR FULL-SCREEN MAP HEADER (ACTIVE ONLY IN ?popout=access|forensics) -->
+  <header class="popout-topbar hidden" id="popoutTopBar">
+    <div class="topbar-left">
+      <span class="badge b-allowed" id="popoutLiveBadge">● LIVE UPDATING</span>
+      <span class="brand-name" id="popoutTitle">SECUREPC — LIVE ACCESS TOPOLOGY MAP</span>
+      <span class="muted mono" id="popoutSubMeta">Drag window to any monitor · Resize freely · Multi-select &amp; drag cards</span>
+    </div>
+    <div class="topbar-right" id="popoutQuickControls">
+      <div class="action-row" id="popoutAccessQuickRange" style="gap:4px">
+        <button type="button" class="btn btn-xs" data-pop-range="today">Today</button>
+        <button type="button" class="btn btn-xs" data-pop-range="24h">24h</button>
+        <button type="button" class="btn btn-xs" data-pop-range="7d">7d</button>
+        <button type="button" class="btn btn-xs btn-cyan" data-pop-range="30d">30d</button>
+        <button type="button" class="btn btn-xs" data-pop-range="90d">90d</button>
+        <button type="button" class="btn btn-xs btn-cyan" id="btnPopoutSync" title="Sync live delta now">↻ Sync</button>
+      </div>
+      <button type="button" class="btn btn-sm btn-cyan" id="btnPopoutFullscreen" title="Toggle borderless monitor fullscreen">⛶ Fullscreen</button>
+      <button type="button" class="btn btn-sm btn-crimson" id="btnPopoutClose" title="Close popped-out map window">✕ Close</button>
+    </div>
+  </header>
+
   <!-- TOP COMPACT STATUS HEADER -->
   <header class="topbar">
     <div class="topbar-left">
       <img class="shield-svg shield-img" id="topShield" src="data:image/png;base64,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" width="28" height="28" alt="SecurePC Shield" />
       <span class="brand-name">SECUREPC</span>
-      <span class="brand-ver" id="verBadge">v2.3.4</span>
+      <span class="brand-ver" id="verBadge">v2.4.0</span>
       <span class="chip chip-emerald" id="chipService">SERVICE ON</span>
       <span class="chip chip-neutral" id="chipNic">NIC · detecting…</span>
       <span class="chip chip-cyan" id="chipRates">↓ 0 B/s ↑ 0 B/s</span>
@@ -488,24 +509,34 @@
       </div>
 
       <!-- TOP FULL-WIDTH FLOW GRAPH CARD -->
-      <div class="subcard graph-panel">
-        <div class="subcard-hdr">
+      <div class="subcard graph-panel" id="forensicsMapCard">
+        <div class="subcard-hdr" style="flex-wrap:wrap;gap:6px">
           <span class="crimson">PROCESS EXECUTION, PACKAGE, BROWSER &amp; NETWORK FLOW GRAPH</span>
-          <div class="action-row">
+          <div class="action-row" style="flex-wrap:wrap;gap:5px">
             <label class="chk-inline"><input type="checkbox" data-leg="ancestry" checked /> Ancestry</label>
             <label class="chk-inline"><input type="checkbox" data-leg="children" checked /> Children</label>
             <label class="chk-inline"><input type="checkbox" data-leg="network" checked /> Network</label>
             <label class="chk-inline"><input type="checkbox" data-leg="browser" checked /> Browser Tabs</label>
             <span class="tab-sep"></span>
-            <button class="btn btn-sm" id="btnCollapseAll" title="Collapse all downstream branches">Collapse Branches</button>
-            <button class="btn btn-sm" id="btnExpandAll" title="Expand all collapsed branches">Expand All</button>
-            <button class="btn btn-sm" id="btnResetLayout" title="Reset dragged card positions">Reset Layout</button>
+            <button type="button" class="btn btn-xs" id="btnFgBoxSelect" title="Toggle rubber-band box selection (or hold Shift+Drag on canvas)">⬚ Select</button>
+            <span class="map-sel-bar hidden" id="fgSelBar">
+              <span class="badge b-flagged" id="fgSelCount">0 sel</span>
+              <button type="button" class="btn btn-xs btn-cyan" id="btnFgInspectSel" title="Inspect selected node details">Inspect</button>
+              <button type="button" class="btn btn-xs" id="btnFgAlignRow" title="Align selected cards into a horizontal row">Align Row</button>
+              <button type="button" class="btn btn-xs" id="btnFgAlignCol" title="Align selected cards into a vertical column">Align Col</button>
+              <button type="button" class="btn btn-xs" id="btnFgCollapseSel" title="Collapse/expand selected cards">Collapse</button>
+              <button type="button" class="btn btn-xs" id="btnFgClearSel" title="Clear card selection">✕</button>
+            </span>
+            <button type="button" class="btn btn-xs" id="btnCollapseAll" title="Collapse all downstream branches">Collapse Branches</button>
+            <button type="button" class="btn btn-xs" id="btnExpandAll" title="Expand all collapsed branches">Expand All</button>
+            <button type="button" class="btn btn-xs" id="btnResetLayout" title="Reset dragged card positions">Reset Layout</button>
             <span class="tab-sep"></span>
-            <button class="btn btn-sm" id="btnZoomOut">−</button>
-            <span class="mono muted" id="zoomPct">100%</span>
-            <button class="btn btn-sm" id="btnZoomIn">+</button>
-            <button class="btn btn-sm btn-cyan" id="btnZoomFit">Fit</button>
-            <button class="btn btn-sm btn-amber" id="btnSaveSvg">Save SVG</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnZoomFit" title="Auto-size &amp; center all cards to fit display screen">Fit</button>
+            <button type="button" class="btn btn-xs" id="btnZoomOut" title="Zoom out">−</button>
+            <button type="button" class="btn btn-xs" id="btnZoom100" title="Reset zoom to 100%"><span class="mono" id="zoomPct">100%</span></button>
+            <button type="button" class="btn btn-xs" id="btnZoomIn" title="Zoom in">+</button>
+            <button type="button" class="btn btn-xs btn-amber" id="btnSaveSvg">Save SVG</button>
+            <button type="button" class="btn btn-xs btn-emerald" id="btnFgPopout" title="Pop out map into a separate resizable full-screen window">⧉ Full Screen</button>
           </div>
         </div>
         <div class="graph-stage" id="flowGraphStage">
@@ -518,7 +549,7 @@
           <span><i class="dot dot-cyan"></i> Private LAN / Browser Tab</span>
           <span><i class="dot dot-amber"></i> Child / Warning</span>
           <span class="spacer"></span>
-          <span class="muted" id="graphNodeMeta">Drag cards freely to move · [−] collapses branch · Right-click parent to expand · Click card for details</span>
+          <span class="muted" id="graphNodeMeta">Click or Shift+Drag to select cards/groups · Drag to move · Double-click for details</span>
         </div>
       </div>
 
@@ -539,8 +570,8 @@
       </div>
     </section>
 
-    <!-- TAB 6B: ACCESS LOGGING, PRIVILEGE FLOW TOPOLOGY & VISUAL ANALYTICS -->
-    <section class="tab-pane access-pane-scroll" id="pane-access">
+    <!-- TAB 6B: ACCESS LOGGING, PRIVILEGE FLOW TOPOLOGY & VISUAL ANALYTICS (FULL-HEIGHT SPLIT WORKSPACE) -->
+    <section class="tab-pane access-pane-full" id="pane-access">
       <!-- TOP DATE/TIME RANGE, DRILL-DOWN FILTERS & ENGINE TELEMETRY BAR -->
       <div class="scanner-strip blocked-filter-strip access-ctrl-bar">
         <div class="action-row" style="flex-wrap:wrap;gap:5px">
@@ -555,7 +586,7 @@
           <input type="datetime-local" id="accFromDt" class="input-inline input-dt" />
           <span class="muted mono" style="font-size:11px">To:</span>
           <input type="datetime-local" id="accToDt" class="input-inline input-dt" />
-          <button type="button" class="btn btn-xs btn-emerald" id="btnAccApplyDt">Apply Window</button>
+          <button type="button" class="btn btn-xs btn-emerald" id="btnAccApplyDt">Apply</button>
         </div>
 
         <div class="action-row" style="flex-wrap:wrap;gap:6px">
@@ -574,7 +605,7 @@
             <option value="FAILED">Failed / Pre-Auth Only</option>
           </select>
           <button type="button" class="btn btn-xs" id="btnAccClearFilters" title="Reset IP, Account, and Vector filters">Reset Filter</button>
-          <label class="chk-inline" title="Stream live delta updates every 6s only while this tab is open (0% background UI load)">
+          <label class="chk-inline" title="Stream live delta updates every 6s only while open (0% background UI load)">
             <input type="checkbox" id="accLiveToggle" checked /> Live
           </label>
           <button type="button" class="btn btn-xs btn-cyan" id="btnAccSyncNow" title="Trigger immediate delta log ingest">↻ Sync</button>
@@ -595,106 +626,176 @@
         </div>
       </div>
 
-      <!-- ENGINE 1: INTERACTIVE 4-TIER ACCESS TOPOLOGY & PRIVILEGE FLOW GRAPH -->
-      <div class="subcard access-topo-card">
-        <div class="subcard-hdr">
-          <span class="cyan">ACCESS TOPOLOGY &amp; PRIVILEGE FLOW GRAPH (AUTHENTICATED IPs · BMC CONSOLE · ENTRY VECTORS · ACCOUNTS · SU/SUDO)</span>
-          <div class="action-row" style="gap:5px">
-            <span class="muted mono" id="accActiveDrillTag" style="font-size:10.5px">Click any node to isolate path</span>
-            <button type="button" class="btn btn-xs" id="btnAccZoomOut">−</button>
-            <button type="button" class="btn btn-xs" id="btnAccZoomFit">100%</button>
-            <button type="button" class="btn btn-xs" id="btnAccZoomIn">+</button>
-            <button type="button" class="btn btn-xs btn-cyan" id="btnAccExportSvg">Export SVG</button>
+      <!-- FULL-SCREEN-HEIGHT SPLIT WORKSPACE: LEFT FLOW MAP + DRAG SPLITTER + RIGHT SINGLE-GRAPH SCROLL DOCK -->
+      <div class="access-split-workspace" id="accSplitWorkspace">
+        <!-- LEFT: FULL-HEIGHT INTERACTIVE MULTI-VIEW FLOW MAP -->
+        <div class="subcard access-topo-card" id="accessMapCard">
+          <div class="subcard-hdr access-topo-hdr">
+            <div class="action-row" style="gap:7px;flex-wrap:wrap">
+              <span class="cyan">ACCESS TOPOLOGY &amp; PRIVILEGE FLOW MAP</span>
+              <div class="acc-view-Seg" id="accLayoutGroup" role="group" aria-label="Topology View Mode">
+                <button type="button" class="btn btn-xs btn-cyan" data-acc-layout="flow" title="Default 4-tier left-to-right privilege pipeline">⇄ Tiered Flow</button>
+                <button type="button" class="btn btn-xs" data-acc-layout="waterfall" title="Top-down 4-stage vertical waterfall cascade">⇣ Waterfall</button>
+                <button type="button" class="btn btn-xs" data-acc-layout="radial" title="Concentric Host Core Orbit — accounts &amp; root at center, vectors &amp; source IPs on perimeter rings">◎ Host Core Orbit</button>
+              </div>
+              <span class="map-sel-bar hidden" id="accSelBar">
+                <span class="badge b-flagged" id="accSelCount">0 sel</span>
+                <button type="button" class="btn btn-xs btn-cyan" id="btnAccIsolateSel" title="Filter/highlight paths connected to selected card(s)">Isolate</button>
+                <button type="button" class="btn btn-xs" id="btnAccAlignRow" title="Align selected cards into a horizontal row">Align Row</button>
+                <button type="button" class="btn btn-xs" id="btnAccAlignCol" title="Align selected cards into a vertical column">Align Col</button>
+                <button type="button" class="btn btn-xs" id="btnAccFoldSel" title="Collapse selected card(s) into previous card">Collapse</button>
+                <button type="button" class="btn btn-xs" id="btnAccClearSel" title="Clear selection">✕</button>
+              </span>
+            </div>
+            <div class="action-row" style="gap:4px;flex-wrap:wrap">
+              <span class="muted mono" id="accActiveDrillTag" style="font-size:10px">Wheel zooms · Drag moves · [−] collapses into previous card</span>
+              <button type="button" class="btn btn-xs" id="btnAccBoxSelect" title="Toggle rubber-band box multi-selection (or hold Shift+Drag)">⬚ Select</button>
+              <button type="button" class="btn btn-xs" id="btnAccFoldFailed" title="Collapse or expand failed-only probe IPs">Fold Failed</button>
+              <button type="button" class="btn btn-xs" id="btnAccCollapseAll" title="Collapse downstream cards into Entry Vectors">Collapse</button>
+              <button type="button" class="btn btn-xs" id="btnAccExpandAll" title="Expand all collapsed cards">Expand</button>
+              <button type="button" class="btn btn-xs" id="btnAccResetLayout" title="Reset card positions &amp; auto-fit to screen">Reset</button>
+              <button type="button" class="btn btn-xs btn-emerald" id="btnAccFit" title="Smoothly auto-size &amp; center all cards to fit display screen (or double-click canvas)">Fit</button>
+              <button type="button" class="btn btn-xs" id="btnAccZoomOut" title="Smooth zoom out (-10%)">−</button>
+              <button type="button" class="btn btn-xs" id="btnAccZoom100" title="Smoothly reset zoom to 100%">100%</button>
+              <button type="button" class="btn btn-xs" id="btnAccZoomIn" title="Smooth zoom in (+10%)">+</button>
+              <button type="button" class="btn btn-xs" id="btnAccExportSvg" title="Export SVG">SVG</button>
+              <button type="button" class="btn btn-xs btn-emerald" id="btnAccPopout" title="Pop out map into a separate resizable full-screen window for multi-monitor live tracking">⧉ Full Screen</button>
+              <button type="button" class="btn btn-xs" id="btnAccToggleDock" title="Show or hide right analytics panel">⇥ Graphs</button>
+            </div>
           </div>
-        </div>
-        <div class="access-topo-stage" id="accTopoStage">
-          <div class="empty-state">Loading Access Topology &amp; Privilege Flow Graph from isolated sidecar…</div>
-        </div>
-        <div class="graph-legend">
-          <span><i class="dot dot-emerald"></i> Active Live Session / XRDP (3389)</span>
-          <span><i class="dot dot-cyan"></i> OpenSSH (TCP/22)</span>
-          <span><i class="dot" style="background:#a78bfa"></i> Physical / BMC KVM Console</span>
-          <span><i class="dot dot-amber"></i> Lateral Switch (su)</span>
-          <span><i class="dot dot-crimson"></i> Root Escalation (sudo)</span>
-          <span class="spacer"></span>
-          <span class="muted" id="accLiveSessionsSummary">0 active sessions</span>
-        </div>
-      </div>
-
-      <!-- ENGINES 2 & 3: SOURCE IP & ACCOUNT ACCESS VISUAL ANALYTICS TRIO -->
-      <div class="access-charts-grid">
-        <div class="subcard access-chart-card">
-          <div class="subcard-hdr">
-            <span class="cyan" id="accTimelineTitle">AUTHENTICATION &amp; SESSION TIMELINE</span>
-            <span class="muted mono" style="font-size:10px">Click a day bar to zoom into 24h</span>
+          <div class="access-topo-stage" id="accTopoStage">
+            <div class="empty-state">Loading Access Topology &amp; Privilege Flow Graph from isolated sidecar…</div>
           </div>
-          <div class="access-chart-body" id="accTimelineChart"></div>
-        </div>
-
-        <div class="subcard access-chart-card">
-          <div class="subcard-hdr">
-            <span class="emerald">SOURCE IP &amp; CONSOLE ATTRIBUTION</span>
-            <span class="muted mono" style="font-size:10px" id="accIpCountMeta">0 sources</span>
-          </div>
-          <div class="access-chart-body access-bars-scroll" id="accIpChart"></div>
-        </div>
-
-        <div class="subcard access-chart-card">
-          <div class="subcard-hdr">
-            <span class="amber">OS ACCOUNT &amp; PRIVILEGE BREAKDOWN</span>
-            <span class="muted mono" style="font-size:10px" id="accUserCountMeta">0 accounts</span>
-          </div>
-          <div class="access-chart-body access-bars-scroll" id="accAccountChart"></div>
-        </div>
-      </div>
-
-      <!-- MASTER SOURCE IP SUMMARY & CHRONOLOGICAL ACCESS LEDGER (SORTABLE & MOVABLE COLUMNS) -->
-      <div class="subcard access-ledger-card">
-        <div class="subcard-hdr">
-          <div class="action-row" style="gap:6px">
-            <button type="button" class="btn btn-xs btn-cyan" id="btnAccViewIpSum">Source IP Master Summary</button>
-            <button type="button" class="btn btn-xs" id="btnAccViewEvents">Chronological Access Ledger</button>
-          </div>
-          <div class="action-row" style="gap:6px">
-            <input type="text" id="accTableSearch" class="input-inline input-sm" placeholder="Filter table rows…" />
-            <span class="muted mono" id="accTableMeta" style="font-size:10.5px">0 rows</span>
+          <div class="graph-legend access-map-legend">
+            <span class="acc-key-lbl">MAP KEY:</span>
+            <span><i class="dot dot-emerald"></i> Live / XRDP (3389)</span>
+            <span><i class="dot dot-cyan"></i> OpenSSH (22)</span>
+            <span><i class="dot" style="background:#a78bfa"></i> Physical / BMC</span>
+            <span><i class="dot dot-amber"></i> su Switch</span>
+            <span><i class="dot" style="background:#fb7185"></i> sudo Root</span>
+            <span><i class="dot" style="background:#ef4444"></i> Failed / Probe</span>
+            <span class="spacer"></span>
+            <span class="muted mono" id="accTopoMeta" style="font-size:10px"></span>
+            <span class="muted" id="accLiveSessionsSummary">0 active sessions</span>
           </div>
         </div>
 
-        <div class="pane-scroll" id="accIpSummaryWrap">
-          <table class="data-table" id="accessIpSummaryTable">
-            <thead>
-              <tr>
-                <th>Source IP / Console</th>
-                <th>Host / Category</th>
-                <th>Live Status</th>
-                <th>Services Accessed</th>
-                <th>Authenticated Accounts</th>
-                <th>Failed / Pre-Auth</th>
-                <th>First Seen</th>
-                <th>Last Seen</th>
-              </tr>
-            </thead>
-            <tbody id="accessIpSummaryTbody"></tbody>
-          </table>
-        </div>
+        <!-- DRAGGABLE VERTICAL RESIZE SPLITTER -->
+        <div class="access-split-resizer" id="accSplitResizer" title="Drag left or right to resize Graph Panel"></div>
 
-        <div class="pane-scroll hidden" id="accEventsWrap">
-          <table class="data-table" id="accessEventsTable">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Status</th>
-                <th>Entry Vector</th>
-                <th>Source IP / Console</th>
-                <th>Account / Privilege Flow</th>
-                <th>TTY / Port</th>
-                <th>Forensic Detail</th>
-              </tr>
-            </thead>
-            <tbody id="accessEventsTbody"></tbody>
-          </table>
-        </div>
+        <!-- RIGHT: SINGLE-GRAPH-WIDE SCROLLABLE ANALYTICS & LEDGER DOCK -->
+        <aside class="access-side-dock" id="accSideDock">
+          <div class="access-dock-hdr">
+            <div class="acc-view-Seg" id="accDockModeGroup" role="group" aria-label="Right Panel Graph Selector">
+              <button type="button" class="btn btn-xs btn-cyan" data-dock-view="all" title="Scroll through all graphs vertically one at a time">All (Scroll)</button>
+              <button type="button" class="btn btn-xs" data-dock-view="timeline" title="Focus Timeline graph">Timeline</button>
+              <button type="button" class="btn btn-xs" data-dock-view="ips" title="Focus Source IP Attribution graph">Source IPs</button>
+              <button type="button" class="btn btn-xs" data-dock-view="accounts" title="Focus OS Account Breakdown graph">Accounts</button>
+              <button type="button" class="btn btn-xs" data-dock-view="ledger" title="Focus Source IP Summary &amp; Event Ledger">Ledger</button>
+            </div>
+          </div>
+
+          <div class="access-dock-scroll" id="accDockScroll">
+            <!-- GRAPH 1: TIMELINE -->
+            <div class="subcard access-dock-card" data-dock-card="timeline">
+              <div class="subcard-hdr">
+                <span class="cyan" id="accTimelineTitle">AUTHENTICATION &amp; SESSION TIMELINE</span>
+                <span class="muted mono" style="font-size:9.8px">Click day → 24h</span>
+              </div>
+              <div class="acc-chart-key" aria-label="Timeline Color Key">
+                <span><i class="acc-sw acc-seg-ssh"></i>SSH (22)</span>
+                <span><i class="acc-sw acc-seg-xrdp"></i>XRDP (3389)</span>
+                <span><i class="acc-sw acc-seg-con"></i>Console/BMC</span>
+                <span><i class="acc-sw acc-seg-su"></i>su / sudo</span>
+                <span><i class="acc-sw acc-seg-fail"></i>Failed / Pre-Auth</span>
+              </div>
+              <div class="access-chart-body access-timeline-body" id="accTimelineChart"></div>
+            </div>
+
+            <!-- GRAPH 2: SOURCE IP ATTRIBUTION -->
+            <div class="subcard access-dock-card" data-dock-card="ips">
+              <div class="subcard-hdr">
+                <span class="emerald">SOURCE IP &amp; CONSOLE ATTRIBUTION</span>
+                <span class="muted mono" style="font-size:10px" id="accIpCountMeta">0 sources</span>
+              </div>
+              <div class="acc-chart-key" aria-label="Source IP Bar Color Key">
+                <span><i class="acc-sw acc-seg-ssh"></i>SSH</span>
+                <span><i class="acc-sw acc-seg-xrdp"></i>XRDP</span>
+                <span><i class="acc-sw acc-seg-con"></i>Console</span>
+                <span><i class="acc-sw acc-seg-su"></i>su</span>
+                <span><i class="acc-sw acc-seg-sudo"></i>sudo</span>
+                <span><i class="acc-sw acc-seg-fail"></i>Failed</span>
+              </div>
+              <div class="access-chart-body access-bars-scroll" id="accIpChart"></div>
+            </div>
+
+            <!-- GRAPH 3: OS ACCOUNT & PRIVILEGE BREAKDOWN -->
+            <div class="subcard access-dock-card" data-dock-card="accounts">
+              <div class="subcard-hdr">
+                <span class="amber">OS ACCOUNT &amp; PRIVILEGE BREAKDOWN</span>
+                <span class="muted mono" style="font-size:10px" id="accUserCountMeta">0 accounts</span>
+              </div>
+              <div class="acc-chart-key" aria-label="Account Bar Color Key">
+                <span><i class="acc-sw acc-seg-ssh"></i>SSH</span>
+                <span><i class="acc-sw acc-seg-xrdp"></i>XRDP</span>
+                <span><i class="acc-sw acc-seg-con"></i>TTY</span>
+                <span><i class="acc-sw acc-seg-su"></i>su</span>
+                <span><i class="acc-sw acc-seg-sudo"></i>sudo</span>
+                <span><i class="acc-sw acc-seg-fail"></i>Failed</span>
+              </div>
+              <div class="access-chart-body access-bars-scroll" id="accAccountChart"></div>
+            </div>
+
+            <!-- GRAPH/PANEL 4: MASTER SOURCE IP SUMMARY & CHRONOLOGICAL ACCESS LEDGER -->
+            <div class="subcard access-dock-card access-ledger-card" data-dock-card="ledger">
+              <div class="subcard-hdr" style="flex-wrap:wrap;gap:5px">
+                <div class="action-row" style="gap:4px">
+                  <button type="button" class="btn btn-xs btn-cyan" id="btnAccViewIpSum">IP Summary</button>
+                  <button type="button" class="btn btn-xs" id="btnAccViewEvents">Event Ledger</button>
+                </div>
+                <div class="action-row" style="gap:5px">
+                  <input type="text" id="accTableSearch" class="input-inline input-sm" placeholder="Filter rows…" />
+                  <span class="muted mono" id="accTableMeta" style="font-size:10px">0 rows</span>
+                </div>
+              </div>
+
+              <div class="pane-scroll" id="accIpSummaryWrap">
+                <table class="data-table" id="accessIpSummaryTable">
+                  <thead>
+                    <tr>
+                      <th>Source IP / Console</th>
+                      <th>Host / Category</th>
+                      <th>Live Status</th>
+                      <th>Services Accessed</th>
+                      <th>Authenticated Accounts</th>
+                      <th>Failed / Pre-Auth</th>
+                      <th>First Seen</th>
+                      <th>Last Seen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accessIpSummaryTbody"></tbody>
+                </table>
+              </div>
+
+              <div class="pane-scroll hidden" id="accEventsWrap">
+                <table class="data-table" id="accessEventsTable">
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Status</th>
+                      <th>Entry Vector</th>
+                      <th>Source IP / Console</th>
+                      <th>Account / Privilege Flow</th>
+                      <th>TTY / Port</th>
+                      <th>Forensic Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accessEventsTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -870,7 +971,7 @@
           <div class="about-brand-line">
             <img class="shield-svg shield-img shield-img-lg" src="data:image/png;base64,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" width="32" height="32" alt="SecurePC Shield" />
             <span class="about-title-main">Linux<b class="emerald">SecurePC</b></span>
-            <span class="badge b-allowed" id="aboutInstalledVer">v2.3.4</span>
+            <span class="badge b-allowed" id="aboutInstalledVer">v2.4.0</span>
             <span class="muted mono" style="font-size:11px">by CROW Innovations</span>
           </div>
           <div class="about-subtitle emerald">Autonomous Kernel Firewall, Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
@@ -940,7 +1041,7 @@
         <div class="about-release-strip">
           <div class="about-release-info">
             <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
-            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v2.3.4</b></span>
+            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v2.4.0</b></span>
             <span class="muted">·</span>
             <span class="mono">GitHub: <b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></span>
             <span class="muted">·</span>

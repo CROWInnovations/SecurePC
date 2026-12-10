@@ -6,6 +6,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.4.0] - 2026-12-10
+
+### Added
+- **3-View Interactive Access Topology & Full-Screen-Height Split Workspace (`web/index.html`, `web/styles.css`, `web/app.js`)**:
+  - Added 3 switchable, persisted topology layouts on **Access Logging**: **`⇄ Tiered Flow`** (default 4-tier left-to-right pipeline), **`⇣ Waterfall`** (top-down 4-stage cascade), and **`◎ Host Core Orbit`** (widescreen concentric security rings with collision-relaxed perimeter cards).
+  - Restructured **Access Logging** into a full-screen-height split workspace featuring the auto-height Flow Map on the left, a draggable vertical width splitter (`#accSplitResizer`), and a hideable single-column scrollable analytics dock (`#accSideDock`, **`⇥ Graphs`**) on the right with tightened, content-fitted chart heights and explicit color swatch keys across all bar charts and the topology map.
+- **Pop-Out Multi-Monitor Resizable Live Map Mode (`⧉ Full Screen`, `/?popout=access|forensics`)**:
+  - Added **`⧉ Full Screen`** pop-out mode on both **Access Logging** and **Forensics**, opening a standalone, freely-resizable window (`window.open` with inline viewport fallback) that can move to a secondary monitor and continuously syncs live telemetry every 5 seconds (preserving dragged card positions, collapsed states, and selections via `BroadcastChannel`) until closed via **`×`** or **`✕ Close`**.
+- **Single & Multi-Card Group Selection, Group Drag & Collapse-Into-Previous-Card (`−` → `+`)**:
+  - Enabled single-card click, `Ctrl`/`Cmd`+Click, **`⬚ Select`** toggle, and `Shift+Drag` rubber-band marquee selection across all Access and Forensics map views (including Full-Screen Pop-Out), with group drag in formation, 8px magnetic alignment snap guides, **`Isolate`** / **`Inspect`**, **`Align Row`**, and **`Align Col`**.
+  - Upgraded card collapsing across both maps so clicking **`−`** on any card collapses it (and its downstream sub-branch) directly **into its previous card**, rendering a glowing **`+`** / **`+N`** badge on the previous card's outgoing edge to re-expand it back out (while isolated failed-only Tier 0 probes collapse into a single compact **`Collapsed Probe(s) [+]`** pill).
+- **Unified 60fps Smooth SVG Camera (`Fit`, Synced `±10%` Steps & Cursor-Anchored Wheel Zoom)**:
+  - Built a unified full-stage `100% × 100%` `viewBox` camera (`createMapCamera`, `overflow: visible`) eliminating card clipping during manual drags and eliminating zoom jumps after **`Fit`** (`+` / `−` smoothly ease by `±10%` from the live `Fit` scale via cubic-eased `requestAnimationFrame`), alongside cursor-anchored mouse-wheel zoom, double-click canvas to **`Fit`**, and keyboard shortcuts (`+`, `-`, `0`, `F`, `Esc`).
+
+### Changed & Optimized
+- **UI Rendering Efficiency & Clean Controls**:
+  - Updated `ResizeObserver` and vertical splitter drags to adjust `<svg viewBox>` in-place at 60fps without rebuilding SVG DOM, added a `180ms` coalesced SSE live-table scheduler that pauses background table rebuilds when viewing other tabs, auto-fitted **Forensics** process graphs on load, streamlined the date-range button label to **`Apply`**, and aligned default `INBOUND_LAN_TCP_PORTS` (`22,80,443,3389`) in `bin/securepc-lib.sh`.
+
+---
+
 ## [2.3.4] - 2026-12-10
 
 ### Fixed

@@ -2747,7 +2747,7 @@ def main():
             sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
             forensic_db = None
         try:
-            ver_str = "2.2.0"
+            ver_str = "2.4.0"
             for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
                 if os.path.isfile(vf):
                     ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str

@@ -1,6 +1,6 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v2.3.4`)
+# SecurePC (`v2.4.0`)
 
 Autonomous Linux endpoint firewall, local network telemetry, multi-engine access topology & privilege analytics, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 
@@ -16,10 +16,15 @@ Color-coded real-time visibility across Allowed, Private LAN / Docker, Flagged N
 
 ![SecurePC Live Connections Console](./assets/console-live.png)
 
-### Multi-Engine Access Topology, Privilege Flow Graph & Visual Analytics
-Powered by an isolated, low-priority zero-network sidecar (`securepc-access-engine.service`: `Nice=15`, `CPUQuota=15%`, `MemoryMax=128M`, `IPAddressDeny=any`), the **Access Logging** deck renders a live 4-tier **Access Topology & Privilege Flow Graph** (`Source IPs & BMC KVM → Entry Vectors (SSH/XRDP/TTY) → OS Accounts → su/sudo Privilege Escalations`), click-day-to-zoom-hourly **Authentication Timelines**, **Source IP & Account Privilege Breakdowns**, and custom date-time window filtering with zero load on packet inspection.
+### Multi-Engine Access Topology, 3-View Interactive Flow Map & Pop-Out Multi-Monitor Mode
+Powered by an isolated, low-priority zero-network sidecar (`securepc-access-engine.service`: `Nice=15`, `CPUQuota=15%`, `MemoryMax=128M`, `IPAddressDeny=any`), the **Access Logging** deck renders a full-screen-height interactive **Access Topology & Privilege Flow Map** (`Source IPs & BMC KVM → Entry Vectors (SSH/XRDP/TTY) → OS Accounts → su/sudo Privilege Escalations`) paired with a resizable single-column scrollable analytics dock (explicit color swatch keys, click-day-to-zoom-hourly **Authentication Timelines**, **Source IP & Account Privilege Breakdowns**, and **Access Ledgers**):
+- **3 Switchable Topology Views:** `⇄ Tiered Flow` (default 4-column pipeline), `⇣ Waterfall` (top-down cascade), and `◎ Host Core Orbit` (concentric security rings with accounts & root at the core).
+- **Collapse Into Previous Card (`−` → `+`):** Clicking `−` on any card tucks it (and its sub-branch) directly into its previous card with a glowing `+` / `+N` badge on the previous card's outgoing edge to pop it back out.
+- **Multi-Card Group Selection, Smooth `Fit` & Pop-Out Live Window (`⧉ Full Screen`):** Select single cards or groups (`Ctrl+Click`, `⬚ Select`, or `Shift+Drag` marquee) to drag in formation, align rows/columns, or isolate paths; auto-size with smooth 60fps **`Fit`**, `±10%` synced zoom steps, and cursor-anchored wheel zoom; or pop the map out into a standalone resizable multi-monitor live-updating window (`/?popout=access` or `/?popout=forensics`).
 
-![SecurePC Access Topology and Visual Analytics](./assets/console-access.png)
+![SecurePC Access Topology Split Workspace and Tightened Visual Analytics](./assets/console-access.png)
+
+![SecurePC Pop-Out Multi-Monitor Live Access Topology Map](./assets/console-access-popout.png)
 
 ### Smart Alert Suppression ("Ignored" Traffic) & Domain/IP Whitelist
 Mute repeating background update or telemetry alerts (`Process + Target`, `Domain`, or `IP:Port`)—including orphan kernel `<idle>` TCP tear-down packets—so unread badges stay clean while **100% of `nftables` / NFQUEUE enforcement and `ML-DSA-87` SQLCipher audit logging remain active**, paired with a dedicated **Whitelist** tab supporting IPs, CIDRs, `IP:Port`, and Domains (`Exact + *.domain`).
@@ -27,7 +32,7 @@ Mute repeating background update or telemetry alerts (`Process + Target`, `Domai
 ![SecurePC Ignored Traffic and Alert Suppression](./assets/console-ignored.png)
 
 ### Deep Process Forensics & Interactive Flow Graph
-Trace `/proc` parent ancestry, child binaries, browser tab correlation, ELF SHA-256 hashes, `dpkg`/`rpm` package integrity, and live network endpoints on a free-range draggable & branch-collapsible SVG canvas (`[−]`/`[+N]`, magnetic snap guides, right-click expand, SVG export, and on-demand VirusTotal lookup).
+Trace `/proc` parent ancestry, child binaries, browser tab correlation, ELF SHA-256 hashes, `dpkg`/`rpm` package integrity, and live network endpoints on a full-stage smooth-zooming SVG canvas—featuring rubber-band multi-card selection & group drag, collapse-into-previous-card (`−` → `+`), 8px magnetic alignment snap guides, auto-**`Fit`**, **`⧉ Full Screen`** multi-monitor pop-out mode, SVG export, and on-demand VirusTotal lookup.
 
 ![SecurePC Interactive Process Forensics Graph](./assets/console-forensics.png)
 

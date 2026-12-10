@@ -365,7 +365,7 @@ class SecurePCTrayApp:
         lan_n = int(st.get("lan_peer_count", 0))
         rx_s = _fmt_bps(st.get("rx_bps", 0))
         tx_s = _fmt_bps(st.get("tx_bps", 0))
-        ver = st.get("version", "2.2.0")
+        ver = st.get("version", "2.4.0")
 
         if sh == "blocked_outbound":
             self._set_icon_name("securepc-outbound-alert", f" !{out_b}")

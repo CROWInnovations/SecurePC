@@ -12,8 +12,15 @@
     forensicReport: null,
     visibleLegs: { ancestry: true, children: true, network: true, browser: true },
     collapsedSubtrees: new Set(),
+    fgTuckedCards: new Set(),
+    fgIsDragging: false,
     nodePositions: {},
     graphZoom: 1.0,
+    fgAutoFit: true,
+    fgSelectedCards: new Set(),
+    fgBoxSelectMode: false,
+    popoutMode: "",
+    inlinePopoutActive: false,
     privescData: null,
     countries: [],
     extraBlockedSet: new Set(),
@@ -191,7 +198,7 @@
   $("topShield")?.addEventListener("click", jumpToActiveFirewallAlerts);
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "2.3.4";
+  const BOOT_UI_VERSION = "2.4.0";
   let updateInProgress = false;
   let reloadScheduled = false;
 
@@ -837,17 +844,209 @@
     }
   });
 
-  async function loadForensics(pid, binary = "") {
+  // Unified 60fps Smooth SVG Map Camera (shared by Forensics Flow Map & Access Topology Map)
+  // Guarantees:
+  //   1. Full-stage viewBox (100% x 100%, overflow:visible) so dragged cards NEVER clip or disappear.
+  //   2. Smooth cubic-eased requestAnimationFrame transitions on Fit, + (+10%), - (-10%), and 100%.
+  //   3. Zero zoom jumps (e.g. 156% -> 166% / 146%) because zoom state stays continuously synced with Fit.
+  //   4. Cursor-anchored mouse-wheel zoom & in-place ResizeObserver viewBox updates without DOM rebuilds.
+  function svgClientPoint(svgEl, clientX, clientY) {
+    try {
+      const ctm = svgEl.getScreenCTM();
+      if (ctm) {
+        const pt = svgEl.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        return pt.matrixTransform(ctm.inverse());
+      }
+    } catch (_) {}
+    const r = svgEl.getBoundingClientRect();
+    return { x: clientX - r.left, y: clientY - r.top };
+  }
+
+  function createMapCamera({ getStage, getSvg, getZoomLabelEl, getFitBtn, onAutoFitChange, minZ = 0.25, maxZ = 3.0 }) {
+    const cam = { cx: 480, cy: 240, zoom: 1.0, init: false, autoFit: true, animId: 0, lastBounds: null };
+
+    function stageDims() {
+      const st = getStage();
+      if (!st) return { w: 1000, h: 520 };
+      const r = st.getBoundingClientRect();
+      return {
+        w: Math.max(260, r.width || st.clientWidth || 1000),
+        h: Math.max(180, r.height || st.clientHeight || 520),
+      };
+    }
+
+    function setAutoFit(flag) {
+      cam.autoFit = !!flag;
+      if (typeof onAutoFitChange === "function") onAutoFitChange(cam.autoFit);
+    }
+
+    function applyNow() {
+      const svg = getSvg();
+      const { w, h } = stageDims();
+      cam.zoom = Math.max(minZ, Math.min(maxZ, cam.zoom));
+      if (svg) {
+        const vw = w / cam.zoom;
+        const vh = h / cam.zoom;
+        const vx = cam.cx - vw / 2;
+        const vy = cam.cy - vh / 2;
+        svg.setAttribute("viewBox", `${vx.toFixed(2)} ${vy.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}`);
+      }
+      const zl = getZoomLabelEl();
+      if (zl) zl.textContent = `${Math.round(cam.zoom * 100)}%`;
+      const fb = getFitBtn();
+      if (fb) fb.className = "btn btn-xs " + (cam.autoFit ? "btn-emerald" : "btn-cyan");
+    }
+
+    function cancelAnim() {
+      if (cam.animId) {
+        cancelAnimationFrame(cam.animId);
+        cam.animId = 0;
+      }
+    }
+
+    function animateTo(targetCx, targetCy, targetZoom, durationMs = 200) {
+      cancelAnim();
+      const tz = Math.max(minZ, Math.min(maxZ, targetZoom));
+      if (!cam.init || durationMs <= 0) {
+        cam.cx = targetCx;
+        cam.cy = targetCy;
+        cam.zoom = tz;
+        cam.init = true;
+        applyNow();
+        return;
+      }
+      const sCx = cam.cx, sCy = cam.cy, sZ = cam.zoom;
+      if (Math.abs(sCx - targetCx) < 0.4 && Math.abs(sCy - targetCy) < 0.4 && Math.abs(sZ - tz) < 0.002) {
+        cam.cx = targetCx;
+        cam.cy = targetCy;
+        cam.zoom = tz;
+        applyNow();
+        return;
+      }
+      const t0 = performance.now();
+      const tick = (now) => {
+        const p = Math.min(1, (now - t0) / durationMs);
+        const ease = 1 - Math.pow(1 - p, 3);
+        cam.cx = sCx + (targetCx - sCx) * ease;
+        cam.cy = sCy + (targetCy - sCy) * ease;
+        cam.zoom = sZ + (tz - sZ) * ease;
+        applyNow();
+        if (p < 1) {
+          cam.animId = requestAnimationFrame(tick);
+        } else {
+          cam.animId = 0;
+        }
+      };
+      cam.animId = requestAnimationFrame(tick);
+    }
+
+    function computeFitTarget(bounds) {
+      const b = bounds || cam.lastBounds || { x: 0, y: 0, w: 900, h: 420 };
+      cam.lastBounds = b;
+      const { w, h } = stageDims();
+      const padX = 32, padY = 28;
+      const bw = Math.max(180, b.w + padX * 2);
+      const bh = Math.max(120, b.h + padY * 2);
+      const fitZ = Math.max(minZ, Math.min(2.35, Math.min(w / bw, h / bh)));
+      return {
+        cx: b.x + b.w / 2,
+        cy: b.y + b.h / 2,
+        zoom: fitZ,
+      };
+    }
+
+    function fitToBounds(bounds, animate = true) {
+      setAutoFit(true);
+      const t = computeFitTarget(bounds);
+      animateTo(t.cx, t.cy, t.zoom, animate && cam.init ? 210 : 0);
+    }
+
+    function stepZoom(deltaPct) {
+      setAutoFit(false);
+      const curPct = Math.round(cam.zoom * 100);
+      const nextPct = Math.max(Math.round(minZ * 100), Math.min(Math.round(maxZ * 100), curPct + deltaPct));
+      animateTo(cam.cx, cam.cy, nextPct / 100, 175);
+    }
+
+    function zoomTo100() {
+      setAutoFit(false);
+      animateTo(cam.cx, cam.cy, 1.0, 190);
+    }
+
+    function wheelZoom(e) {
+      const svg = getSvg();
+      const st = getStage();
+      if (!svg || !st) return;
+      e.preventDefault();
+      cancelAnim();
+      setAutoFit(false);
+      const before = svgClientPoint(svg, e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.08 : (1 / 1.08);
+      const nextZ = Math.max(minZ, Math.min(maxZ, cam.zoom * factor));
+      if (Math.abs(nextZ - cam.zoom) < 0.0005) return;
+      const { w, h } = stageDims();
+      const stRect = st.getBoundingClientRect();
+      const fracX = (e.clientX - stRect.left) / Math.max(1, w) - 0.5;
+      const fracY = (e.clientY - stRect.top) / Math.max(1, h) - 0.5;
+      cam.zoom = nextZ;
+      cam.cx = before.x - fracX * (w / nextZ);
+      cam.cy = before.y - fracY * (h / nextZ);
+      applyNow();
+    }
+
+    function onResize() {
+      if (!cam.init) return;
+      cancelAnim();
+      if (cam.autoFit && cam.lastBounds) {
+        const t = computeFitTarget(cam.lastBounds);
+        cam.cx = t.cx;
+        cam.cy = t.cy;
+        cam.zoom = t.zoom;
+      }
+      applyNow();
+    }
+
+    return { cam, stageDims, setAutoFit, applyNow, cancelAnim, animateTo, computeFitTarget, fitToBounds, stepZoom, zoomTo100, wheelZoom, onResize };
+  }
+
+  const fgMapCam = createMapCamera({
+    getStage: () => $("flowGraphStage"),
+    getSvg: () => $("fgSvg"),
+    getZoomLabelEl: () => $("zoomPct"),
+    getFitBtn: () => $("btnZoomFit"),
+    onAutoFitChange: (v) => { state.fgAutoFit = v; },
+  });
+
+  async function loadForensics(pid, binary = "", quietRefresh = false) {
     if (!pid || pid <= 0) return;
-    $("flowGraphStage").innerHTML = `<div class="empty-state">Collecting /proc ancestry, ELF SHA-256, dpkg manifest verification, capabilities &amp; browser attribution for PID ${pid}…</div>`;
+    if (!quietRefresh) {
+      $("flowGraphStage").innerHTML = `<div class="empty-state">Collecting /proc ancestry, ELF SHA-256, dpkg manifest verification, capabilities &amp; browser attribution for PID ${pid}…</div>`;
+    }
     const res = await apiGet(`/api/v1/forensics?pid=${pid}&binary=${encodeURIComponent(binary)}`);
     if (!res.ok) {
-      $("flowGraphStage").innerHTML = `<div class="empty-state crimson">${esc(res.error)}</div>`;
+      if (!quietRefresh) $("flowGraphStage").innerHTML = `<div class="empty-state crimson">${esc(res.error)}</div>`;
       return;
     }
+    const sig = JSON.stringify({
+      n: (res.data.flow_graph?.nodes || []).map((x) => `${x.id}:${x.label}:${x.sub}`),
+      e: (res.data.flow_graph?.edges || []).map((x) => `${x.from}->${x.to}:${x.label}`),
+      alive: res.data.alive,
+      frozen: res.data.target?.is_frozen,
+    });
+    if (quietRefresh && sig === state.fgLastRenderSig) return;
+    state.fgLastRenderSig = sig;
     state.forensicReport = res.data;
-    state.collapsedSubtrees = new Set();
-    state.nodePositions = {};
+    if (!quietRefresh) {
+      state.collapsedSubtrees = new Set();
+      state.fgTuckedCards = new Set();
+      state.nodePositions = {};
+      state.fgSelectedCards.clear();
+      state.fgAutoFit = true;
+      fgMapCam.cam.init = false;
+      fgMapCam.setAutoFit(true);
+    }
     renderForensicsCards(res.data);
     renderFlowGraph(res.data);
   }
@@ -924,49 +1123,79 @@
     $("fCardNetwork").innerHTML = (brRows + sockRows) || `<div class="muted">No live open sockets or browser history correlated for this PID.</div>`;
   }
 
-  function renderFlowGraph(rep) {
+  function renderFlowGraph(rep, opts = {}) {
     const fg = rep.flow_graph || { nodes: [], edges: [] };
     const allNodes = fg.nodes.filter((n) => n.leg === "target" || state.visibleLegs[n.leg]);
+    const stage = $("flowGraphStage");
+    if (!stage) return;
     if (!allNodes.length) {
-      $("flowGraphStage").innerHTML = `<div class="empty-state">No graph nodes visible.</div>`;
+      stage.innerHTML = `<div class="empty-state">No graph nodes visible.</div>`;
       return;
     }
 
     const nodeById = new Map(allNodes.map((n) => [n.id, n]));
     const validEdges = fg.edges.filter((e) => nodeById.has(e.from) && nodeById.has(e.to));
 
-    // Build adjacency map (parent -> direct children) for recursive branch collapsing
+    // Adjacency maps: parentsOf (previous cards) and childrenOf (next cards)
     const childrenOf = new Map();
+    const parentsOf = new Map();
+    for (const n of allNodes) {
+      childrenOf.set(n.id, []);
+      parentsOf.set(n.id, []);
+    }
     for (const e of validEdges) {
-      if (!childrenOf.has(e.from)) childrenOf.set(e.from, []);
       childrenOf.get(e.from).push(e.to);
+      parentsOf.get(e.to).push(e.from);
     }
 
-    function collectDescendants(rootId, acc = new Set()) {
-      for (const ch of (childrenOf.get(rootId) || [])) {
-        if (!acc.has(ch)) {
-          acc.add(ch);
-          collectDescendants(ch, acc);
+    // Collapse-into-previous-card visibility propagation:
+    // Clicking [−] on any card tucks that card into its previous card(s), where a glowing [+]
+    // symbol badge appears on the previous card's outgoing edge to re-expand it back out!
+    const visIds = new Set();
+    const bfsQ = [];
+    for (const n of allNodes) {
+      if ((parentsOf.get(n.id) || []).length === 0 && !state.fgTuckedCards.has(n.id)) {
+        visIds.add(n.id);
+        bfsQ.push(n.id);
+      }
+    }
+    if (visIds.size === 0) {
+      const fallback = allNodes.find((n) => n.leg === "target") || allNodes[0];
+      if (fallback) {
+        state.fgTuckedCards.delete(fallback.id);
+        visIds.add(fallback.id);
+        bfsQ.push(fallback.id);
+      }
+    }
+    while (bfsQ.length) {
+      const cur = bfsQ.shift();
+      for (const ch of (childrenOf.get(cur) || [])) {
+        if (!visIds.has(ch) && !state.fgTuckedCards.has(ch)) {
+          visIds.add(ch);
+          bfsQ.push(ch);
         }
       }
-      return acc;
     }
 
-    // Compute hidden nodes from collapsedSubtrees
-    const hiddenSet = new Set();
-    const hiddenCountByParent = new Map();
-    for (const cid of state.collapsedSubtrees) {
-      if (!nodeById.has(cid)) continue;
-      const desc = collectDescendants(cid);
-      hiddenCountByParent.set(cid, desc.size);
-      for (const d of desc) hiddenSet.add(d);
-    }
-
-    const visNodes = allNodes.filter((n) => !hiddenSet.has(n.id));
-    const visIds = new Set(visNodes.map((n) => n.id));
+    const visNodes = allNodes.filter((n) => visIds.has(n.id));
     const visEdges = validEdges.filter((e) => visIds.has(e.from) && visIds.has(e.to));
+    const hiddenTotal = allNodes.length - visNodes.length;
 
-    $("graphNodeMeta").textContent = `${visNodes.length} visible (${hiddenSet.size} collapsed) · Drag cards freely · [−]/[+N] collapses branch · Right-click expands`;
+    function countHiddenBehind(parentId) {
+      const seen = new Set();
+      const q = (childrenOf.get(parentId) || []).filter((cid) => !visIds.has(cid));
+      while (q.length) {
+        const cur = q.shift();
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const nxt of (childrenOf.get(cur) || [])) {
+          if (!visIds.has(nxt) && !seen.has(nxt)) q.push(nxt);
+        }
+      }
+      return seen;
+    }
+
+    $("graphNodeMeta").textContent = `${visNodes.length} visible${hiddenTotal > 0 ? ` (${hiddenTotal} collapsed — click + on previous card to expand)` : ""} · Wheel zooms · Drag cards freely`;
 
     // Auto-layout any nodes without saved dragged coordinates
     const nodeW = 248, nodeH = 62, colGap = 72, rowGap = 18;
@@ -984,15 +1213,34 @@
       });
     });
 
-    function computeCanvasBounds() {
-      let maxX = 1280, maxY = 320;
+    function syncFgSelectionBar() {
+      const cnt = state.fgSelectedCards.size;
+      $("fgSelBar")?.classList.toggle("hidden", cnt === 0);
+      if ($("fgSelCount")) $("fgSelCount").textContent = `${cnt} sel`;
+      if ($("btnFgBoxSelect")) {
+        $("btnFgBoxSelect").className = "btn btn-xs" + (state.fgBoxSelectMode ? " btn-amber" : "");
+      }
+      stage.classList.toggle("box-select-mode", !!state.fgBoxSelectMode);
+    }
+
+    function computeFitBounds() {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const n of visNodes) {
         const p = state.nodePositions[n.id];
         if (!p) continue;
-        maxX = Math.max(maxX, p.x + nodeW + 60);
-        maxY = Math.max(maxY, p.y + nodeH + 50);
+        const hasHiddenKids = (childrenOf.get(n.id) || []).some((cid) => !visIds.has(cid));
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + nodeW + (hasHiddenKids ? 22 : 0));
+        maxY = Math.max(maxY, p.y + nodeH);
       }
-      return { w: maxX, h: maxY };
+      if (!isFinite(minX)) return { x: 0, y: 0, w: 960, h: 320 };
+      return {
+        x: Math.floor(minX),
+        y: Math.floor(minY),
+        w: Math.max(260, Math.ceil(maxX - minX)),
+        h: Math.max(120, Math.ceil(maxY - minY)),
+      };
     }
 
     function edgePath(a, b) {
@@ -1010,7 +1258,14 @@
       network: { fill: "#0b1a29", stroke: "#38bdf8", hdr: "NETWORK ENDPOINT" },
     };
 
-    const bounds = computeCanvasBounds();
+    for (const sid of Array.from(state.fgSelectedCards)) {
+      if (!visIds.has(sid)) state.fgSelectedCards.delete(sid);
+    }
+    syncFgSelectionBar();
+
+    const fitB = computeFitBounds();
+    fgMapCam.cam.lastBounds = fitB;
+
     const edgesSvg = visEdges.map((e, i) => {
       const a = state.nodePositions[e.from], b = state.nodePositions[e.to];
       return `<path class="fg-edge" data-idx="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="${edgePath(a, b)}" fill="none" stroke="#2f566a" stroke-width="1.8" />`;
@@ -1019,106 +1274,188 @@
     const nodesSvg = visNodes.map((n) => {
       const p = state.nodePositions[n.id];
       const st = legStyles[n.leg] || legStyles.network;
+      const isSel = state.fgSelectedCards.has(n.id);
       const stroke = n.severity === "critical" ? "#ff5672" : (n.severity === "safe" ? "#00e070" : st.stroke);
-      const fill = n.severity === "critical" ? "#2c0b16" : st.fill;
-      const descCnt = collectDescendants(n.id).size;
-      const isCollapsed = state.collapsedSubtrees.has(n.id);
-      let collapseBtn = "";
-      if (descCnt > 0) {
-        const badgeLbl = isCollapsed ? `+${hiddenCountByParent.get(n.id) || descCnt}` : "−";
-        const bw = isCollapsed ? 34 : 20;
-        const bx = nodeW - bw - 7;
-        const bfill = isCollapsed ? "#3b2307" : "#111b2a";
-        const bstroke = isCollapsed ? "#fcc826" : "#3b5b6b";
-        const btxt = isCollapsed ? "#fcc826" : "#f3f7fa";
-        collapseBtn = `
-          <g class="fg-collapse-btn" data-cid="${esc(n.id)}" transform="translate(${bx},6)">
-            <rect width="${bw}" height="16" rx="4" fill="${bfill}" stroke="${bstroke}" stroke-width="1.2" />
-            <text x="${bw / 2}" y="11.5" text-anchor="middle" fill="${btxt}" font-size="10" font-weight="800" font-family="ui-monospace,monospace">${badgeLbl}</text>
+      const fill = isSel ? "#19263b" : (n.severity === "critical" ? "#2c0b16" : st.fill);
+      const parents = parentsOf.get(n.id) || [];
+      const kids = childrenOf.get(n.id) || [];
+      const hiddenDirectKids = kids.filter((cid) => !visIds.has(cid));
+      const hiddenSetBehind = hiddenDirectKids.length ? countHiddenBehind(n.id) : new Set();
+      const hiddenCnt = hiddenSetBehind.size;
+
+      // Top-right button:
+      //  - If card has a previous card (parents.length > 0): [−] collapses THIS card into its previous card!
+      //  - If card is a root card (parents.length === 0) with children: toggles [−] / [+] on its children.
+      let topBtnSvg = "";
+      if (parents.length > 0) {
+        topBtnSvg = `
+          <g class="fg-collapse-btn" data-cid="${esc(n.id)}" data-cact="tuck-self" transform="translate(${nodeW - 26},6)">
+            <title>Collapse this card into previous card</title>
+            <rect width="19" height="16" rx="4" fill="#111b2a" stroke="#3b5b6b" stroke-width="1.2" />
+            <text x="9.5" y="11.5" text-anchor="middle" fill="#f3f7fa" font-size="11" font-weight="800" font-family="ui-monospace,monospace">−</text>
+          </g>`;
+      } else if (kids.length > 0) {
+        const allKidsHidden = hiddenDirectKids.length === kids.length;
+        const lbl = allKidsHidden ? "+" : "−";
+        const bfill = allKidsHidden ? "#3b2307" : "#111b2a";
+        const bstroke = allKidsHidden ? "#facc15" : "#3b5b6b";
+        const btxt = allKidsHidden ? "#facc15" : "#f3f7fa";
+        topBtnSvg = `
+          <g class="fg-collapse-btn" data-cid="${esc(n.id)}" data-cact="${allKidsHidden ? "expand-kids" : "tuck-kids"}" transform="translate(${nodeW - 26},6)">
+            <title>${allKidsHidden ? "Click + to expand collapsed card(s)" : "Collapse downstream card(s) into this card"}</title>
+            <rect width="19" height="16" rx="4" fill="${bfill}" stroke="${bstroke}" stroke-width="1.3" />
+            <text x="9.5" y="12" text-anchor="middle" fill="${btxt}" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">${lbl}</text>
           </g>`;
       }
+
+      // Outgoing [+] re-expand badge on the PREVIOUS card whenever any child cards are collapsed into it!
+      let expandPortSvg = "";
+      if (hiddenDirectKids.length > 0) {
+        const hiddenNames = hiddenDirectKids.map((id) => nodeById.get(id)?.label || id).slice(0, 4).join(", ");
+        const plusTxt = hiddenCnt > 1 ? `+${hiddenCnt}` : "+";
+        const pw = plusTxt.length > 1 ? 28 : 20;
+        expandPortSvg = `
+          <g class="fg-expand-port" data-cid="${esc(n.id)}" transform="translate(${nodeW - Math.floor(pw / 2) + 2},${Math.round(nodeH / 2 - 10)})">
+            <title>Click + to re-expand ${hiddenCnt} collapsed card(s): ${esc(hiddenNames)}</title>
+            <rect width="${pw}" height="20" rx="10" fill="#3b2307" stroke="#facc15" stroke-width="1.6" />
+            <text x="${pw / 2}" y="14" text-anchor="middle" fill="#fef08a" font-size="${plusTxt.length > 1 ? "10.5" : "13"}" font-weight="900" font-family="ui-monospace,monospace">${esc(plusTxt)}</text>
+          </g>`;
+      }
+
       return `
-        <g class="fg-node" data-nid="${esc(n.id)}" transform="translate(${p.x},${p.y})">
+        <g class="fg-node${isSel ? " card-selected" : ""}" data-nid="${esc(n.id)}" transform="translate(${p.x},${p.y})">
           <rect class="fg-card-rect" width="${nodeW}" height="${nodeH}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="1.8" />
-          <text x="10" y="16" fill="${stroke}" font-size="8.5" font-weight="800" font-family="ui-monospace,monospace">${esc(st.hdr)}</text>
+          <text x="10" y="16" fill="${isSel ? "#facc15" : stroke}" font-size="8.5" font-weight="800" font-family="ui-monospace,monospace">${isSel ? "✓ " : ""}${esc(st.hdr)}</text>
           <text x="10" y="35" fill="#f3f7fa" font-size="11.5" font-weight="700" font-family="ui-monospace,monospace">${esc(n.label.slice(0, 30))}</text>
           <text x="10" y="51" fill="#9aaabc" font-size="9.5" font-family="ui-monospace,monospace">${esc((n.sub || "").slice(0, 35))}</text>
-          ${collapseBtn}
+          ${topBtnSvg}
+          ${expandPortSvg}
         </g>`;
     }).join("");
 
-    const z = state.graphZoom;
-    $("zoomPct").textContent = Math.round(z * 100) + "%";
-    const stage = $("flowGraphStage");
     stage.innerHTML = `
-      <svg id="fgSvg" width="${Math.round(bounds.w * z)}" height="${Math.round(bounds.h * z)}" viewBox="0 0 ${bounds.w} ${bounds.h}">
+      <svg id="fgSvg" width="100%" height="100%" style="display:block;width:100%;height:100%;overflow:visible">
         <g id="fgEdgesLayer">${edgesSvg}</g>
-        <line id="snapGuideV" x1="0" y1="0" x2="0" y2="${bounds.h}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
-        <line id="snapGuideH" x1="0" y1="0" x2="${bounds.w}" y2="0" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
+        <line id="snapGuideV" x1="0" y1="-50000" x2="0" y2="50000" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
+        <line id="snapGuideH" x1="-50000" y1="0" x2="50000" y2="0" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
         <g id="fgNodesLayer">${nodesSvg}</g>
+        <rect id="fgRubberBand" x="0" y="0" width="0" height="0" fill="rgba(56,189,248,0.15)" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5,3" visibility="hidden" pointer-events="none" />
       </svg>`;
 
     const svg = $("fgSvg");
     const snapV = $("snapGuideV");
     const snapH = $("snapGuideH");
+    const rubber = $("fgRubberBand");
 
-    // Per-branch [−] / [+N] collapse button handler
+    if (!fgMapCam.cam.init || state.fgAutoFit) {
+      fgMapCam.fitToBounds(fitB, !!opts.animateFit);
+    } else {
+      fgMapCam.applyNow();
+    }
+
+    function expandChildrenOf(parentId) {
+      for (const kidId of (childrenOf.get(parentId) || [])) {
+        state.fgTuckedCards.delete(kidId);
+      }
+      renderFlowGraph(rep, { animateFit: state.fgAutoFit });
+    }
+
     svg.querySelectorAll(".fg-collapse-btn").forEach((btn) => {
       btn.addEventListener("mousedown", (e) => e.stopPropagation());
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const cid = btn.dataset.cid;
-        if (state.collapsedSubtrees.has(cid)) state.collapsedSubtrees.delete(cid);
-        else state.collapsedSubtrees.add(cid);
-        renderFlowGraph(rep);
+        const act = btn.dataset.cact;
+        if (act === "tuck-self") {
+          state.fgTuckedCards.add(cid);
+          renderFlowGraph(rep, { animateFit: state.fgAutoFit });
+        } else if (act === "tuck-kids") {
+          for (const kidId of (childrenOf.get(cid) || [])) state.fgTuckedCards.add(kidId);
+          renderFlowGraph(rep, { animateFit: state.fgAutoFit });
+        } else if (act === "expand-kids") {
+          expandChildrenOf(cid);
+        }
       });
     });
 
-    // Free-range drag-to-move with magnetic snap guides + click-to-inspect + right-click expand
+    svg.querySelectorAll(".fg-expand-port").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        expandChildrenOf(btn.dataset.cid);
+      });
+    });
+
+    // Cursor-anchored smooth mouse-wheel zoom on Forensics canvas
+    svg.addEventListener("wheel", (e) => fgMapCam.wheelZoom(e), { passive: false });
+
+    // Multi-card selection, group drag with magnetic snap guides, double-click inspect, right-click expand/collapse
     svg.querySelectorAll(".fg-node").forEach((el) => {
       const nid = el.dataset.nid;
       el.addEventListener("contextmenu", (e) => {
         e.preventDefault();
-        if (state.collapsedSubtrees.has(nid)) {
-          state.collapsedSubtrees.delete(nid);
-          renderFlowGraph(rep);
-        } else if (collectDescendants(nid).size > 0) {
-          state.collapsedSubtrees.add(nid);
-          renderFlowGraph(rep);
+        const hiddenKids = (childrenOf.get(nid) || []).filter((cid) => !visIds.has(cid));
+        if (hiddenKids.length > 0) {
+          expandChildrenOf(nid);
+        } else if ((parentsOf.get(nid) || []).length > 0) {
+          state.fgTuckedCards.add(nid);
+          renderFlowGraph(rep, { animateFit: state.fgAutoFit });
+        } else if ((childrenOf.get(nid) || []).length > 0) {
+          for (const kidId of (childrenOf.get(nid) || [])) state.fgTuckedCards.add(kidId);
+          renderFlowGraph(rep, { animateFit: state.fgAutoFit });
+        }
+      });
+
+      el.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        const node = fg.nodes.find((x) => x.id === nid);
+        if (node) {
+          openModal(`Forensic Node — ${node.label}`, `<pre style="white-space:pre-wrap;font-family:var(--font-mono);color:var(--text-secondary)">${esc(JSON.stringify(node.details, null, 2))}</pre>`);
         }
       });
 
       el.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 || e.target.closest(".fg-collapse-btn")) return;
+        if (e.button !== 0 || e.target.closest(".fg-collapse-btn") || e.target.closest(".fg-expand-port")) return;
         e.stopPropagation();
-        const startX = e.clientX, startY = e.clientY;
-        const orig = { ...state.nodePositions[nid] };
+        fgMapCam.cancelAnim();
+        const startPt = svgClientPoint(svg, e.clientX, e.clientY);
+        const startClientX = e.clientX, startClientY = e.clientY;
+        const movingIds = state.fgSelectedCards.has(nid) && state.fgSelectedCards.size > 1
+          ? Array.from(state.fgSelectedCards).filter((id) => state.nodePositions[id])
+          : [nid];
+        const movingSet = new Set(movingIds);
+        const origMap = {};
+        for (const mid of movingIds) {
+          origMap[mid] = { ...state.nodePositions[mid] };
+        }
         let moved = false;
-        el.classList.add("dragging");
+        state.fgIsDragging = true;
+        movingIds.forEach((mid) => svg.querySelector(`.fg-node[data-nid="${CSS.escape(mid)}"]`)?.classList.add("dragging"));
 
         const onMove = (me) => {
-          const dx = (me.clientX - startX) / state.graphZoom;
-          const dy = (me.clientY - startY) / state.graphZoom;
-          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
-          let nx = Math.max(8, Math.round(orig.x + dx));
-          let ny = Math.max(8, Math.round(orig.y + dy));
+          if (Math.abs(me.clientX - startClientX) > 3 || Math.abs(me.clientY - startClientY) > 3) moved = true;
+          if (!moved) return;
+          const curPt = svgClientPoint(svg, me.clientX, me.clientY);
+          const dx = curPt.x - startPt.x;
+          const dy = curPt.y - startPt.y;
+          let anchorX = Math.round(origMap[nid].x + dx);
+          let anchorY = Math.round(origMap[nid].y + dy);
 
-          // Magnetic snap (8px threshold) to neighboring cards
           let snappedX = false, snappedY = false;
           for (const other of visNodes) {
-            if (other.id === nid) continue;
+            if (movingSet.has(other.id)) continue;
             const op = state.nodePositions[other.id];
-            if (!snappedX && Math.abs(nx - op.x) <= 8) {
-              nx = op.x;
-              snapV.setAttribute("x1", nx);
-              snapV.setAttribute("x2", nx);
+            if (!snappedX && Math.abs(anchorX - op.x) <= 8) {
+              anchorX = op.x;
+              snapV.setAttribute("x1", anchorX);
+              snapV.setAttribute("x2", anchorX);
               snapV.setAttribute("visibility", "visible");
               snappedX = true;
             }
-            if (!snappedY && Math.abs(ny - op.y) <= 8) {
-              ny = op.y;
-              snapH.setAttribute("y1", ny);
-              snapH.setAttribute("y2", ny);
+            if (!snappedY && Math.abs(anchorY - op.y) <= 8) {
+              anchorY = op.y;
+              snapH.setAttribute("y1", anchorY);
+              snapH.setAttribute("y2", anchorY);
               snapH.setAttribute("visibility", "visible");
               snappedY = true;
             }
@@ -1126,34 +1463,49 @@
           if (!snappedX) snapV.setAttribute("visibility", "hidden");
           if (!snappedY) snapH.setAttribute("visibility", "hidden");
 
-          state.nodePositions[nid] = { x: nx, y: ny };
-          el.setAttribute("transform", `translate(${nx},${ny})`);
+          const effDx = anchorX - origMap[nid].x;
+          const effDy = anchorY - origMap[nid].y;
+          for (const mid of movingIds) {
+            const nx = Math.round(origMap[mid].x + effDx);
+            const ny = Math.round(origMap[mid].y + effDy);
+            state.nodePositions[mid] = { x: nx, y: ny };
+            svg.querySelector(`.fg-node[data-nid="${CSS.escape(mid)}"]`)?.setAttribute("transform", `translate(${nx},${ny})`);
+          }
 
-          // Live-update all connected curved edges
-          svg.querySelectorAll(`.fg-edge[data-from="${nid}"], .fg-edge[data-to="${nid}"]`).forEach((pe) => {
-            const pa = state.nodePositions[pe.dataset.from];
-            const pb = state.nodePositions[pe.dataset.to];
-            if (pa && pb) pe.setAttribute("d", edgePath(pa, pb));
+          svg.querySelectorAll(".fg-edge").forEach((pe) => {
+            if (movingSet.has(pe.dataset.from) || movingSet.has(pe.dataset.to)) {
+              const pa = state.nodePositions[pe.dataset.from];
+              const pb = state.nodePositions[pe.dataset.to];
+              if (pa && pb) pe.setAttribute("d", edgePath(pa, pb));
+            }
           });
         };
 
-        const onUp = () => {
+        const onUp = (ue) => {
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
-          el.classList.remove("dragging");
+          state.fgIsDragging = false;
+          movingIds.forEach((mid) => svg.querySelector(`.fg-node[data-nid="${CSS.escape(mid)}"]`)?.classList.remove("dragging"));
           snapV.setAttribute("visibility", "hidden");
           snapH.setAttribute("visibility", "hidden");
           if (!moved) {
-            const node = fg.nodes.find((x) => x.id === nid);
-            if (node) {
-              openModal(`Forensic Node — ${node.label}`, `<pre style="white-space:pre-wrap;font-family:var(--font-mono);color:var(--text-secondary)">${esc(JSON.stringify(node.details, null, 2))}</pre>`);
+            if (ue.ctrlKey || ue.metaKey || ue.shiftKey) {
+              if (state.fgSelectedCards.has(nid)) state.fgSelectedCards.delete(nid);
+              else state.fgSelectedCards.add(nid);
+            } else {
+              if (state.fgSelectedCards.size === 1 && state.fgSelectedCards.has(nid)) {
+                state.fgSelectedCards.clear();
+              } else {
+                state.fgSelectedCards.clear();
+                state.fgSelectedCards.add(nid);
+              }
             }
+            renderFlowGraph(rep);
           } else {
-            // Expand SVG canvas smoothly if card was dragged past previous edge
-            const nb = computeCanvasBounds();
-            svg.setAttribute("viewBox", `0 0 ${nb.w} ${nb.h}`);
-            svg.setAttribute("width", Math.round(nb.w * state.graphZoom));
-            svg.setAttribute("height", Math.round(nb.h * state.graphZoom));
+            // Keep camera locked right where user placed the card — zero disappearing or snapping!
+            fgMapCam.cam.lastBounds = computeFitBounds();
+            fgMapCam.setAutoFit(false);
+            fgMapCam.applyNow();
           }
         };
         window.addEventListener("mousemove", onMove);
@@ -1161,20 +1513,79 @@
       });
     });
 
-    // Click-and-drag background canvas to pan
+    // Double-click empty background smoothly auto-fits all cards
+    svg.addEventListener("dblclick", (e) => {
+      if (!e.target.closest(".fg-node")) {
+        fgMapCam.fitToBounds(computeFitBounds(), true);
+      }
+    });
+
+    // Empty canvas: Shift+Drag or Box-Select draws multi-card marquee; plain drag smoothly pans camera at any zoom!
     svg.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || e.target.closest(".fg-node")) return;
+      fgMapCam.cancelAnim();
+      const doBox = state.fgBoxSelectMode || e.shiftKey;
       const sx = e.clientX, sy = e.clientY;
-      const sl = stage.scrollLeft, stp = stage.scrollTop;
+      let dragged = false;
+
+      if (doBox) {
+        const p0 = svgClientPoint(svg, e.clientX, e.clientY);
+        const bm = (me) => {
+          if (Math.abs(me.clientX - sx) > 3 || Math.abs(me.clientY - sy) > 3) dragged = true;
+          const p1 = svgClientPoint(svg, me.clientX, me.clientY);
+          const rx = Math.min(p0.x, p1.x), ry = Math.min(p0.y, p1.y);
+          const rw = Math.abs(p1.x - p0.x), rh = Math.abs(p1.y - p0.y);
+          rubber.setAttribute("x", rx);
+          rubber.setAttribute("y", ry);
+          rubber.setAttribute("width", rw);
+          rubber.setAttribute("height", rh);
+          rubber.setAttribute("visibility", "visible");
+        };
+        const bu = (ue) => {
+          window.removeEventListener("mousemove", bm);
+          window.removeEventListener("mouseup", bu);
+          rubber.setAttribute("visibility", "hidden");
+          if (dragged) {
+            const p1 = svgClientPoint(svg, ue.clientX, ue.clientY);
+            const rx1 = Math.min(p0.x, p1.x), ry1 = Math.min(p0.y, p1.y);
+            const rx2 = Math.max(p0.x, p1.x), ry2 = Math.max(p0.y, p1.y);
+            if (!ue.ctrlKey && !ue.metaKey) state.fgSelectedCards.clear();
+            for (const n of visNodes) {
+              const p = state.nodePositions[n.id];
+              if (p && p.x + nodeW >= rx1 && p.x <= rx2 && p.y + nodeH >= ry1 && p.y <= ry2) {
+                state.fgSelectedCards.add(n.id);
+              }
+            }
+            renderFlowGraph(rep);
+          } else if (state.fgSelectedCards.size > 0) {
+            state.fgSelectedCards.clear();
+            renderFlowGraph(rep);
+          }
+        };
+        window.addEventListener("mousemove", bm);
+        window.addEventListener("mouseup", bu);
+        return;
+      }
+
+      const startCx = fgMapCam.cam.cx;
+      const startCy = fgMapCam.cam.cy;
       stage.classList.add("grabbing");
       const pm = (me) => {
-        stage.scrollLeft = sl - (me.clientX - sx);
-        stage.scrollTop = stp - (me.clientY - sy);
+        if (Math.abs(me.clientX - sx) > 3 || Math.abs(me.clientY - sy) > 3) dragged = true;
+        if (!dragged) return;
+        fgMapCam.setAutoFit(false);
+        fgMapCam.cam.cx = startCx - (me.clientX - sx) / fgMapCam.cam.zoom;
+        fgMapCam.cam.cy = startCy - (me.clientY - sy) / fgMapCam.cam.zoom;
+        fgMapCam.applyNow();
       };
       const pu = () => {
         window.removeEventListener("mousemove", pm);
         window.removeEventListener("mouseup", pu);
         stage.classList.remove("grabbing");
+        if (!dragged && state.fgSelectedCards.size > 0) {
+          state.fgSelectedCards.clear();
+          renderFlowGraph(rep);
+        }
       };
       window.addEventListener("mousemove", pm);
       window.addEventListener("mouseup", pu);
@@ -1188,24 +1599,97 @@
       if (state.forensicReport) renderFlowGraph(state.forensicReport);
     });
   });
+  $("btnFgBoxSelect")?.addEventListener("click", () => {
+    state.fgBoxSelectMode = !state.fgBoxSelectMode;
+    if (state.forensicReport) renderFlowGraph(state.forensicReport);
+  });
+  $("btnFgInspectSel")?.addEventListener("click", () => {
+    if (!state.forensicReport || !state.fgSelectedCards.size) return;
+    const firstId = Array.from(state.fgSelectedCards)[0];
+    const node = (state.forensicReport.flow_graph?.nodes || []).find((x) => x.id === firstId);
+    if (node) {
+      openModal(`Forensic Node — ${node.label}`, `<pre style="white-space:pre-wrap;font-family:var(--font-mono);color:var(--text-secondary)">${esc(JSON.stringify(node.details, null, 2))}</pre>`);
+    }
+  });
+  $("btnFgAlignRow")?.addEventListener("click", () => {
+    if (!state.forensicReport || state.fgSelectedCards.size < 2) return toast("Select 2+ cards to align.");
+    const ids = Array.from(state.fgSelectedCards).filter((id) => state.nodePositions[id]);
+    ids.sort((a, b) => state.nodePositions[a].x - state.nodePositions[b].x);
+    const avgY = Math.round(ids.reduce((s, id) => s + state.nodePositions[id].y, 0) / ids.length);
+    let curX = state.nodePositions[ids[0]].x;
+    for (const id of ids) {
+      state.nodePositions[id] = { x: Math.max(curX, state.nodePositions[id].x), y: avgY };
+      curX = state.nodePositions[id].x + 266;
+    }
+    renderFlowGraph(state.forensicReport);
+  });
+  $("btnFgAlignCol")?.addEventListener("click", () => {
+    if (!state.forensicReport || state.fgSelectedCards.size < 2) return toast("Select 2+ cards to align.");
+    const ids = Array.from(state.fgSelectedCards).filter((id) => state.nodePositions[id]);
+    ids.sort((a, b) => state.nodePositions[a].y - state.nodePositions[b].y);
+    const avgX = Math.round(ids.reduce((s, id) => s + state.nodePositions[id].x, 0) / ids.length);
+    let curY = state.nodePositions[ids[0]].y;
+    for (const id of ids) {
+      state.nodePositions[id] = { x: avgX, y: Math.max(curY, state.nodePositions[id].y) };
+      curY = state.nodePositions[id].y + 78;
+    }
+    renderFlowGraph(state.forensicReport);
+  });
+  $("btnFgCollapseSel")?.addEventListener("click", () => {
+    if (!state.forensicReport || !state.fgSelectedCards.size) return;
+    const edges = state.forensicReport.flow_graph?.edges || [];
+    const hasParent = new Set(edges.map((e) => e.to));
+    for (const id of Array.from(state.fgSelectedCards)) {
+      if (hasParent.has(id)) {
+        state.fgTuckedCards.add(id);
+      } else {
+        edges.filter((e) => e.from === id).forEach((e) => state.fgTuckedCards.add(e.to));
+      }
+    }
+    state.fgSelectedCards.clear();
+    renderFlowGraph(state.forensicReport, { animateFit: state.fgAutoFit });
+  });
+  $("btnFgClearSel")?.addEventListener("click", () => {
+    state.fgSelectedCards.clear();
+    if (state.forensicReport) renderFlowGraph(state.forensicReport);
+  });
   $("btnCollapseAll").addEventListener("click", () => {
     if (!state.forensicReport) return;
-    const targetNode = (state.forensicReport.flow_graph?.nodes || []).find((n) => n.leg === "target");
-    if (targetNode) state.collapsedSubtrees.add(targetNode.id);
-    renderFlowGraph(state.forensicReport);
+    const fg = state.forensicReport.flow_graph || { nodes: [], edges: [] };
+    const targetNode = (fg.nodes || []).find((n) => n.leg === "target");
+    if (targetNode) {
+      (fg.edges || []).filter((e) => e.from === targetNode.id).forEach((e) => state.fgTuckedCards.add(e.to));
+    }
+    renderFlowGraph(state.forensicReport, { animateFit: state.fgAutoFit });
   });
   $("btnExpandAll").addEventListener("click", () => {
     state.collapsedSubtrees.clear();
-    if (state.forensicReport) renderFlowGraph(state.forensicReport);
+    state.fgTuckedCards.clear();
+    if (state.forensicReport) renderFlowGraph(state.forensicReport, { animateFit: state.fgAutoFit });
   });
   $("btnResetLayout").addEventListener("click", () => {
     state.nodePositions = {};
-    state.graphZoom = 1.0;
-    if (state.forensicReport) renderFlowGraph(state.forensicReport);
+    state.fgAutoFit = true;
+    fgMapCam.setAutoFit(true);
+    if (state.forensicReport) renderFlowGraph(state.forensicReport, { animateFit: true });
   });
-  $("btnZoomIn").addEventListener("click", () => { state.graphZoom = Math.min(1.8, state.graphZoom + 0.15); if (state.forensicReport) renderFlowGraph(state.forensicReport); });
-  $("btnZoomOut").addEventListener("click", () => { state.graphZoom = Math.max(0.5, state.graphZoom - 0.15); if (state.forensicReport) renderFlowGraph(state.forensicReport); });
-  $("btnZoomFit").addEventListener("click", () => { state.graphZoom = 1.0; if (state.forensicReport) renderFlowGraph(state.forensicReport); });
+  $("btnZoomIn").addEventListener("click", () => {
+    if (state.forensicReport) fgMapCam.stepZoom(+10);
+  });
+  $("btnZoomOut").addEventListener("click", () => {
+    if (state.forensicReport) fgMapCam.stepZoom(-10);
+  });
+  $("btnZoom100")?.addEventListener("click", () => {
+    if (state.forensicReport) fgMapCam.zoomTo100();
+  });
+  $("btnZoomFit").addEventListener("click", () => {
+    state.fgAutoFit = true;
+    if (state.forensicReport && fgMapCam.cam.lastBounds) {
+      fgMapCam.fitToBounds(fgMapCam.cam.lastBounds, true);
+    } else if (state.forensicReport) {
+      renderFlowGraph(state.forensicReport, { animateFit: true });
+    }
+  });
   $("btnSaveSvg").addEventListener("click", () => {
     const svg = $("fgSvg");
     if (!svg) return toast("No flow graph rendered yet.", true);
@@ -1214,6 +1698,10 @@
     a.href = URL.createObjectURL(blob);
     a.download = `securepc-flowgraph-${Date.now()}.svg`;
     a.click();
+  });
+  $("btnFgPopout")?.addEventListener("click", () => {
+    const pid = Number($("forensicsPidInput")?.value || (state.forensicReport && state.forensicReport.target && state.forensicReport.target.pid) || 0);
+    openPopoutMapWindow("forensics", pid > 0 ? `&pid=${pid}` : "");
   });
 
   // OpenSSL Cert Inspector & VirusTotal Modals
@@ -3067,11 +3555,138 @@
     userFilter: "ALL",
     vecFilter: "ALL",
     topoZoom: 1.0,
+    autoFit: true,
+    layoutMode: "flow", // "flow" (default) | "waterfall" | "radial"
+    dockView: "all", // "all" | "timeline" | "ips" | "accounts" | "ledger"
+    dockWidth: 415,
+    dockHidden: false,
+    nodePositions: { flow: {}, waterfall: {}, radial: {} },
+    tuckedCards: new Set(),
+    collapsedBranches: new Set(),
+    foldedCards: new Set(),
+    selectedCards: new Set(),
+    isolatedCards: new Set(),
+    boxSelectMode: false,
+    isDragging: false,
+    isSplitterResizing: false,
     ledgerView: "ip_summary", // "ip_summary" | "events"
     lastRenderSig: "",
     data: null,
     inFlight: false,
   };
+
+  const accMapCam = createMapCamera({
+    getStage: () => $("accTopoStage"),
+    getSvg: () => $("accTopoSvg"),
+    getZoomLabelEl: () => $("btnAccZoom100"),
+    getFitBtn: () => $("btnAccFit"),
+    onAutoFitChange: (v) => {
+      accessState.autoFit = v;
+      accessState.topoZoom = accMapCam?.cam?.zoom || 1.0;
+    },
+  });
+
+  const ACCESS_MAP_PREFS_KEY = "spc_access_map_prefs_v1";
+  const mapSyncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("securepc_map_sync_v1") : null;
+
+  function loadAccessMapPrefs() {
+    try {
+      const raw = localStorage.getItem(ACCESS_MAP_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p && ["flow", "waterfall", "radial"].includes(p.layoutMode)) {
+        accessState.layoutMode = p.layoutMode;
+      }
+      if (p && ["all", "timeline", "ips", "accounts", "ledger"].includes(p.dockView)) {
+        accessState.dockView = p.dockView;
+      }
+      if (p && typeof p.dockWidth === "number" && p.dockWidth >= 275 && p.dockWidth <= 920) {
+        accessState.dockWidth = p.dockWidth;
+      }
+      if (p && typeof p.dockHidden === "boolean") {
+        accessState.dockHidden = p.dockHidden;
+      }
+      if (p && typeof p.autoFit === "boolean") {
+        accessState.autoFit = p.autoFit;
+        accMapCam.cam.autoFit = p.autoFit;
+      }
+      if (p && p.nodePositions && typeof p.nodePositions === "object") {
+        for (const m of ["flow", "waterfall", "radial"]) {
+          if (p.nodePositions[m] && typeof p.nodePositions[m] === "object") {
+            accessState.nodePositions[m] = p.nodePositions[m];
+          }
+        }
+      }
+      if (p && Array.isArray(p.tuckedCards)) {
+        accessState.tuckedCards = new Set(p.tuckedCards);
+      }
+    } catch (_) {}
+  }
+  function saveAccessMapPrefs(broadcast = true) {
+    try {
+      localStorage.setItem(ACCESS_MAP_PREFS_KEY, JSON.stringify({
+        layoutMode: accessState.layoutMode,
+        dockView: accessState.dockView,
+        dockWidth: accessState.dockWidth,
+        dockHidden: accessState.dockHidden,
+        autoFit: accessState.autoFit,
+        nodePositions: accessState.nodePositions,
+        tuckedCards: Array.from(accessState.tuckedCards),
+      }));
+      if (broadcast && mapSyncChannel) {
+        mapSyncChannel.postMessage({ type: "access_prefs_updated", ts: Date.now() });
+      }
+    } catch (_) {}
+  }
+  function applyAccessDockLayout() {
+    const dock = $("accSideDock");
+    const resizer = $("accSplitResizer");
+    if (dock) {
+      dock.classList.toggle("hidden", !!accessState.dockHidden);
+      dock.style.flexBasis = `${accessState.dockWidth}px`;
+      dock.style.width = `${accessState.dockWidth}px`;
+    }
+    if (resizer) resizer.classList.toggle("hidden", !!accessState.dockHidden);
+    if ($("btnAccToggleDock")) {
+      $("btnAccToggleDock").className = "btn btn-xs" + (accessState.dockHidden ? "" : " btn-cyan");
+      $("btnAccToggleDock").textContent = accessState.dockHidden ? "⇤ Show Graphs" : "⇥ Graphs";
+    }
+    document.querySelectorAll("#accDockModeGroup button[data-dock-view]").forEach((b) => {
+      b.className = "btn btn-xs" + (b.dataset.dockView === accessState.dockView ? " btn-cyan" : "");
+    });
+    const scrollBox = $("accDockScroll");
+    if (scrollBox) {
+      scrollBox.classList.toggle("dock-single-focus", accessState.dockView !== "all");
+      scrollBox.querySelectorAll(".access-dock-card[data-dock-card]").forEach((card) => {
+        const show = accessState.dockView === "all" || card.dataset.dockCard === accessState.dockView;
+        card.classList.toggle("hidden", !show);
+      });
+    }
+  }
+  function syncAccessLayoutButtons() {
+    document.querySelectorAll("#accLayoutGroup button[data-acc-layout]").forEach((btn) => {
+      btn.className = "btn btn-xs" + (btn.dataset.accLayout === accessState.layoutMode ? " btn-cyan" : "");
+    });
+    document.querySelectorAll("#popoutAccessQuickRange button[data-pop-range]").forEach((btn) => {
+      btn.className = "btn btn-xs" + (btn.dataset.popRange === accessState.rangePreset ? " btn-cyan" : "");
+    });
+  }
+  loadAccessMapPrefs();
+  syncAccessLayoutButtons();
+  applyAccessDockLayout();
+
+  if (mapSyncChannel) {
+    mapSyncChannel.onmessage = (ev) => {
+      if (ev.data && ev.data.type === "access_prefs_updated" && !accessState.isDragging) {
+        loadAccessMapPrefs();
+        syncAccessLayoutButtons();
+        applyAccessDockLayout();
+        if (accessState.data && (state.activeTab === "access" || state.popoutMode === "access")) {
+          renderAccessTopologySvg(accessState.data.topology);
+        }
+      }
+    };
+  }
 
   function toLocalDtInputValue(epochSec) {
     const d = new Date(epochSec * 1000);
@@ -3107,7 +3722,7 @@
   }
 
   async function loadAccessTab(forceSync = false) {
-    if (accessState.inFlight) return;
+    if (accessState.inFlight || (!forceSync && accessState.isDragging)) return;
     if (!accessState.sinceEpoch) applyAccessPresetWindow("30d", false);
     accessState.inFlight = true;
     try {
@@ -3180,7 +3795,7 @@
     if ($("accActiveDrillTag")) {
       $("accActiveDrillTag").innerHTML = tags.length
         ? `<span class="amber">Filtered: ${esc(tags.join(" · "))} (click node or Reset Filter)</span>`
-        : "Click any node or chart bar to isolate path";
+        : "Wheel zooms · Drag moves · [−] collapses into previous card (+)";
     }
   }
 
@@ -3203,16 +3818,107 @@
     }
   }
 
-  // Client Micro-Renderer 1: 4-Tier Directed Access Topology & Privilege Flow SVG
-  function renderAccessTopologySvg(topo) {
+  // Client Micro-Renderer 1: Interactive Multi-View Access Topology & Privilege Flow SVG
+  // Supports 3 layouts ("flow" default, "waterfall" top-down, "radial" Host Core Orbit),
+  // collapse-into-previous-card ([−] tucks into previous card -> glowing [+] re-expands back out),
+  // unified 60fps smooth camera (Fit, ±10%, 100%, cursor-anchored wheel zoom, zero-clip card drag).
+  function renderAccessTopologySvg(topo, opts = {}) {
     const stage = $("accTopoStage");
     if (!stage) return;
-    const nodes = topo.nodes || [];
-    const edges = topo.edges || [];
-    if (!nodes.length) {
+    syncAccessLayoutButtons();
+    const allNodes = topo.nodes || [];
+    const allEdges = topo.edges || [];
+    if (!allNodes.length) {
       stage.innerHTML = `<div class="empty-state">No authentication or privilege events in the selected date/time window.</div>`;
+      if ($("accTopoMeta")) $("accTopoMeta").textContent = "0 visible";
       return;
     }
+
+    const mode = accessState.layoutMode || "flow";
+    const savedPos = accessState.nodePositions[mode] || (accessState.nodePositions[mode] = {});
+    const cardW = 236;
+    const fullCardH = 60;
+    const stackCardH = 30;
+    const PROBE_STACK_ID = "__collapsed_isolated_probes__";
+
+    // Build adjacency maps for DAG collapse-into-previous-card
+    const nodeById = new Map(allNodes.map((n) => [n.id, n]));
+    const validEdges = allEdges.filter((e) => nodeById.has(e.from) && nodeById.has(e.to));
+    const outMap = new Map();
+    const inMap = new Map();
+    for (const n of allNodes) {
+      outMap.set(n.id, []);
+      inMap.set(n.id, []);
+    }
+    for (const e of validEdges) {
+      outMap.get(e.from).push(e);
+      inMap.get(e.to).push(e);
+    }
+
+    // Visibility pass (Tier 0 -> Tier 3):
+    //  - Non-root card (incoming > 0) is visible iff NOT in tuckedCards AND >=1 parent is visible.
+    //  - Isolated Tier 0 probe card (incoming == 0 && outgoing == 0) in tuckedCards collapses into PROBE_STACK_ID ([+] stack pill).
+    const sortedByTier = [...allNodes].sort((a, b) => Number(a.tier || 0) - Number(b.tier || 0));
+    const visIdSet = new Set();
+    const collapsedIsolatedProbes = [];
+    for (const n of sortedByTier) {
+      const incoming = inMap.get(n.id) || [];
+      const outgoing = outMap.get(n.id) || [];
+      if (incoming.length === 0) {
+        if (outgoing.length === 0 && accessState.tuckedCards.has(n.id)) {
+          collapsedIsolatedProbes.push(n);
+        } else {
+          visIdSet.add(n.id);
+        }
+      } else {
+        if (!accessState.tuckedCards.has(n.id) && incoming.some((e) => visIdSet.has(e.from))) {
+          visIdSet.add(n.id);
+        }
+      }
+    }
+
+    const visNodes = allNodes.filter((n) => visIdSet.has(n.id));
+    if (collapsedIsolatedProbes.length > 0) {
+      const totFail = collapsedIsolatedProbes.reduce((s, p) => s + Number(p.fails || 0), 0);
+      visNodes.push({
+        id: PROBE_STACK_ID,
+        tier: 0,
+        isProbeStack: true,
+        filter_type: "",
+        filter_value: "",
+        title: `${collapsedIsolatedProbes.length} Collapsed Probe(s)`,
+        subtitle: collapsedIsolatedProbes.map((p) => p.title).join(", "),
+        metrics: `${totFail} Failed / Pre-Auth`,
+        fails: totFail,
+        live: false,
+      });
+    }
+
+    const visEdges = validEdges.filter((e) => visIdSet.has(e.from) && visIdSet.has(e.to));
+    const hiddenRealCount = allNodes.length - (visNodes.length - (collapsedIsolatedProbes.length > 0 ? 1 : 0));
+
+    function countHiddenDownstream(parentId) {
+      const seen = new Set();
+      const q = (outMap.get(parentId) || []).map((e) => e.to).filter((tid) => !visIdSet.has(tid));
+      while (q.length) {
+        const cur = q.shift();
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const ne of (outMap.get(cur) || [])) {
+          if (!visIdSet.has(ne.to) && !seen.has(ne.to)) q.push(ne.to);
+        }
+      }
+      return seen.size;
+    }
+
+    if ($("accTopoMeta")) {
+      const realVis = visNodes.length - (collapsedIsolatedProbes.length > 0 ? 1 : 0);
+      $("accTopoMeta").textContent = hiddenRealCount > 0
+        ? `${realVis} visible · ${hiddenRealCount} collapsed (click + to expand)`
+        : `${realVis} card(s)`;
+    }
+
+    const getCardH = (nid) => (nid === PROBE_STACK_ID ? stackCardH : fullCardH);
 
     const tierTitles = [
       "1. AUTHENTICATED SOURCE IPs & BMC",
@@ -3220,29 +3926,313 @@
       "3. LOGGED-IN OS ACCOUNTS",
       "4. PRIVILEGE SWITCH (SU / SUDO)",
     ];
-    const colX = [24, 344, 654, 964];
-    const cardW = 236;
-    const cardH = 60;
-    const gapY = 14;
-    const topPad = 42;
-
     const byTier = [[], [], [], []];
-    for (const n of nodes) {
+    for (const n of visNodes) {
       const t = Math.max(0, Math.min(3, Number(n.tier || 0)));
       byTier[t].push(n);
     }
-    const maxRows = Math.max(1, ...byTier.map((arr) => arr.length));
-    const svgW = 1228;
-    const svgH = Math.max(255, topPad + maxRows * (cardH + gapY) + 18);
+
+    // Compute default coordinates for the active layout mode + backdrop guides
+    const autoPos = {};
+    let backdropSvg = "";
+    let minCanvasW = 1236;
+    let minCanvasH = 260;
+
+    if (mode === "flow") {
+      const colX = [24, 344, 664, 984];
+      const gapY = 14;
+      const topPad = 42;
+      const colHeights = byTier.map((list) =>
+        list.reduce((acc, n) => acc + getCardH(n.id), 0) + Math.max(0, list.length - 1) * gapY
+      );
+      minCanvasH = Math.max(250, topPad + Math.max(0, ...colHeights) + 20);
+      byTier.forEach((list, tIdx) => {
+        const spanH = colHeights[tIdx];
+        let curY = topPad + Math.max(0, Math.floor((minCanvasH - topPad - 14 - spanH) / 2));
+        list.forEach((n) => {
+          autoPos[n.id] = { x: colX[tIdx], y: curY };
+          curY += getCardH(n.id) + gapY;
+        });
+      });
+      backdropSvg = tierTitles.map((tt, i) => `
+        <rect x="${colX[i]}" y="8" width="${cardW}" height="22" rx="4" fill="#0b1322" stroke="#1e3446" stroke-width="1" />
+        <text x="${colX[i] + 10}" y="22.5" fill="#7dd3fc" font-size="9.5" font-weight="800" font-family="monospace">${esc(tt)}</text>
+      `).join("");
+    } else if (mode === "waterfall") {
+      const maxPerRow = 5;
+      const gapX = 16;
+      const subRowGapY = 10;
+      const stageGapY = 42;
+      minCanvasW = Math.max(1248, maxPerRow * cardW + (maxPerRow - 1) * gapX + 48);
+      let curStageY = 14;
+      const stageBanners = [];
+      byTier.forEach((list, tIdx) => {
+        if (!list.length) return;
+        const bannerW = minCanvasW - 48;
+        stageBanners.push(`
+          <rect x="24" y="${curStageY}" width="${bannerW}" height="20" rx="4" fill="#0b1424" stroke="#1e384d" stroke-width="1" />
+          <text x="36" y="${curStageY + 13.5}" fill="#7dd3fc" font-size="9.5" font-weight="800" font-family="monospace">${esc("▼ STAGE " + tierTitles[tIdx])}</text>
+        `);
+        curStageY += 27;
+        for (let i = 0; i < list.length; i += maxPerRow) {
+          const chunk = list.slice(i, i + maxPerRow);
+          const rowW = chunk.length * cardW + Math.max(0, chunk.length - 1) * gapX;
+          const startX = Math.max(24, Math.floor((minCanvasW - rowW) / 2));
+          let rowMaxH = 0;
+          chunk.forEach((n, cIdx) => {
+            autoPos[n.id] = { x: startX + cIdx * (cardW + gapX), y: curStageY };
+            rowMaxH = Math.max(rowMaxH, getCardH(n.id));
+          });
+          curStageY += rowMaxH + subRowGapY;
+        }
+        curStageY += stageGapY - subRowGapY;
+      });
+      minCanvasH = Math.max(320, curStageY - stageGapY + 30);
+      backdropSvg = stageBanners.join("");
+    } else {
+      const outerCount = Math.max(1, byTier[0].length);
+      const scaleF = Math.max(1.0, outerCount / 10.0);
+      minCanvasW = Math.round(Math.max(1340, 1340 * Math.min(1.4, scaleF)));
+      minCanvasH = Math.round(Math.max(430, 430 * Math.min(1.45, scaleF)));
+      const cx = Math.round(minCanvasW / 2);
+      const cy = Math.round(minCanvasH / 2) + 6;
+      const rx1 = 225, ry1 = 86;
+      const rx2 = 395, ry2 = 142;
+      const rx3 = Math.round((minCanvasW / 2) - cardW / 2 - 22);
+      const ry3 = Math.round((minCanvasH / 2) - fullCardH / 2 - 22);
+
+      backdropSvg = `
+        <ellipse cx="${cx}" cy="${cy}" rx="${rx3}" ry="${ry3}" fill="none" stroke="#16293b" stroke-width="1.2" stroke-dasharray="6,5" />
+        <ellipse cx="${cx}" cy="${cy}" rx="${rx2}" ry="${ry2}" fill="rgba(14,28,46,0.18)" stroke="#1c3950" stroke-width="1.2" stroke-dasharray="4,4" />
+        <ellipse cx="${cx}" cy="${cy}" rx="${rx1}" ry="${ry1}" fill="rgba(251,113,133,0.04)" stroke="rgba(251,113,133,0.32)" stroke-width="1.2" />
+        <text x="22" y="18" fill="#64748b" font-size="9" font-weight="800" font-family="monospace">◎ OUTER RING: SOURCE IPs &amp; PROBES   ·   MIDDLE RING: ENTRY VECTORS   ·   HOST CORE: OS ACCOUNTS &amp; ROOT</text>
+      `;
+
+      const placeRing = (list, rx, ry, startAngleRad) => {
+        const cnt = list.length;
+        if (!cnt) return;
+        list.forEach((n, idx) => {
+          const ang = startAngleRad + (2 * Math.PI * idx) / cnt;
+          const h = getCardH(n.id);
+          autoPos[n.id] = {
+            x: Math.round(cx + rx * Math.cos(ang) - cardW / 2),
+            y: Math.round(cy + ry * Math.sin(ang) - h / 2),
+          };
+        });
+      };
+
+      const t3 = byTier[3];
+      const t2 = byTier[2];
+      if (t3.length > 0) {
+        const totH3 = t3.reduce((s, n) => s + getCardH(n.id), 0) + Math.max(0, t3.length - 1) * 10;
+        let y3 = Math.round(cy - totH3 / 2);
+        t3.forEach((n) => {
+          autoPos[n.id] = { x: Math.round(cx - cardW / 2), y: y3 };
+          y3 += getCardH(n.id) + 10;
+        });
+        placeRing(t2, rx1, ry1, -Math.PI / 2);
+      } else {
+        placeRing(t2, Math.round(rx1 * 0.65), Math.round(ry1 * 0.65), -Math.PI / 2);
+      }
+
+      placeRing(byTier[1], rx2, ry2, -Math.PI / 4);
+
+      const vecAngles = new Map();
+      byTier[1].forEach((vn) => {
+        const vp = autoPos[vn.id];
+        if (vp) vecAngles.set(vn.id, Math.atan2((vp.y + fullCardH / 2) - cy, (vp.x + cardW / 2) - cx));
+      });
+      const sortedOuter = [...byTier[0]].sort((a, b) => {
+        const ea = (outMap.get(a.id) || [])[0];
+        const eb = (outMap.get(b.id) || [])[0];
+        const angA = ea && vecAngles.has(ea.to) ? vecAngles.get(ea.to) : Math.PI * 0.85;
+        const angB = eb && vecAngles.has(eb.to) ? vecAngles.get(eb.to) : Math.PI * 0.85;
+        return angA - angB;
+      });
+      placeRing(sortedOuter, rx3, ry3, -Math.PI * 0.75);
+
+      const allPlacedIds = visNodes.map((n) => n.id).filter((id) => autoPos[id]);
+      for (let iter = 0; iter < 16; iter++) {
+        let movedAny = false;
+        for (let i = 0; i < allPlacedIds.length; i++) {
+          for (let j = i + 1; j < allPlacedIds.length; j++) {
+            const idA = allPlacedIds[i], idB = allPlacedIds[j];
+            const pA = autoPos[idA], pB = autoPos[idB];
+            const hA = getCardH(idA), hB = getCardH(idB);
+            const cAx = pA.x + cardW / 2, cAy = pA.y + hA / 2;
+            const cBx = pB.x + cardW / 2, cBy = pB.y + hB / 2;
+            const reqDx = cardW + 14;
+            const reqDy = (hA + hB) / 2 + 12;
+            const dx = cBx - cAx;
+            const dy = cBy - cAy;
+            if (Math.abs(dx) < reqDx && Math.abs(dy) < reqDy) {
+              const penX = reqDx - Math.abs(dx);
+              const penY = reqDy - Math.abs(dy);
+              if (penY <= penX) {
+                const push = Math.ceil(penY / 2);
+                const dir = dy >= 0 ? 1 : -1;
+                pA.y = Math.max(12, pA.y - dir * push);
+                pB.y = Math.max(12, pB.y + dir * push);
+              } else {
+                const push = Math.ceil(penX / 2);
+                const dir = dx >= 0 ? 1 : -1;
+                pA.x = Math.max(12, pA.x - dir * push);
+                pB.x = Math.max(12, pB.x + dir * push);
+              }
+              movedAny = true;
+            }
+          }
+        }
+        if (!movedAny) break;
+      }
+    }
 
     const posMap = new Map();
-    byTier.forEach((list, tIdx) => {
-      const colSpanH = list.length * cardH + Math.max(0, list.length - 1) * gapY;
-      const startY = topPad + Math.max(0, Math.floor((svgH - topPad - 14 - colSpanH) / 2));
-      list.forEach((n, rIdx) => {
-        posMap.set(n.id, { x: colX[tIdx], y: startY + rIdx * (cardH + gapY), node: n });
-      });
-    });
+    for (const n of visNodes) {
+      const sp = savedPos[n.id];
+      const ap = autoPos[n.id] || { x: 24, y: 44 };
+      const px = sp && typeof sp.x === "number" ? sp.x : ap.x;
+      const py = sp && typeof sp.y === "number" ? sp.y : ap.y;
+      posMap.set(n.id, { x: px, y: py, node: n });
+    }
+
+    for (const sid of Array.from(accessState.selectedCards)) {
+      if (!posMap.has(sid)) accessState.selectedCards.delete(sid);
+    }
+    for (const iid of Array.from(accessState.isolatedCards)) {
+      if (!posMap.has(iid)) accessState.isolatedCards.delete(iid);
+    }
+
+    function syncAccSelectionBar() {
+      const cnt = accessState.selectedCards.size;
+      $("accSelBar")?.classList.toggle("hidden", cnt === 0 && accessState.isolatedCards.size === 0);
+      if ($("accSelCount")) {
+        $("accSelCount").textContent = cnt > 0 ? `${cnt} sel` : `${accessState.isolatedCards.size} iso`;
+      }
+      if ($("btnAccIsolateSel")) {
+        $("btnAccIsolateSel").className = "btn btn-xs" + (accessState.isolatedCards.size > 0 ? " btn-amber" : " btn-cyan");
+        $("btnAccIsolateSel").textContent = accessState.isolatedCards.size > 0 ? "Clear Isolate" : "Isolate";
+      }
+      if ($("btnAccBoxSelect")) {
+        $("btnAccBoxSelect").className = "btn btn-xs" + (accessState.boxSelectMode ? " btn-amber" : "");
+      }
+      stage.classList.toggle("box-select-mode", !!accessState.boxSelectMode);
+    }
+    syncAccSelectionBar();
+
+    let isoConnectedNodes = null;
+    let isoConnectedEdges = null;
+    if (accessState.isolatedCards.size > 0) {
+      isoConnectedNodes = new Set(accessState.isolatedCards);
+      isoConnectedEdges = new Set();
+      const upQ = Array.from(accessState.isolatedCards);
+      while (upQ.length) {
+        const cur = upQ.shift();
+        for (const e of visEdges) {
+          if (e.to === cur) {
+            isoConnectedEdges.add(`${e.from}->${e.to}`);
+            if (!isoConnectedNodes.has(e.from)) {
+              isoConnectedNodes.add(e.from);
+              upQ.push(e.from);
+            }
+          }
+        }
+      }
+      const dnQ = Array.from(accessState.isolatedCards);
+      while (dnQ.length) {
+        const cur = dnQ.shift();
+        for (const e of visEdges) {
+          if (e.from === cur) {
+            isoConnectedEdges.add(`${e.from}->${e.to}`);
+            if (!isoConnectedNodes.has(e.to)) {
+              isoConnectedNodes.add(e.to);
+              dnQ.push(e.to);
+            }
+          }
+        }
+      }
+    }
+
+    function computeFitBounds() {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const { x, y, node } of posMap.values()) {
+        const hasHiddenOut = !node.isProbeStack && (outMap.get(node.id) || []).some((e) => !visIdSet.has(e.to));
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x + cardW + (hasHiddenOut && mode !== "waterfall" ? 18 : 0));
+        maxY = Math.max(maxY, y + getCardH(node.id) + (hasHiddenOut && mode === "waterfall" ? 14 : 0));
+      }
+      if (!isFinite(minX)) return { x: 0, y: 0, w: minCanvasW, h: minCanvasH };
+      if (mode === "flow") {
+        // Include column header banners across active columns
+        minX = Math.min(minX, 24);
+        maxX = Math.max(maxX, 984 + cardW);
+        minY = Math.min(minY, 8);
+      } else if (mode === "waterfall") {
+        minX = Math.min(minX, 24);
+        maxX = Math.max(maxX, minCanvasW - 24);
+        minY = Math.min(minY, 12);
+      } else {
+        minX = Math.min(minX, 16);
+        minY = Math.min(minY, 8);
+        maxX = Math.max(maxX, minCanvasW - 16);
+        maxY = Math.max(maxY, minCanvasH - 12);
+      }
+      return {
+        x: Math.floor(minX),
+        y: Math.floor(minY),
+        w: Math.max(360, Math.ceil(maxX - minX)),
+        h: Math.max(180, Math.ceil(maxY - minY)),
+      };
+    }
+
+    function computeEdgeGeom(idA, idB) {
+      const pa = posMap.get(idA);
+      const pb = posMap.get(idB);
+      if (!pa || !pb) return { d: "", mx: 0, my: 0 };
+      const hA = getCardH(idA);
+      const hB = getCardH(idB);
+      const acx = pa.x + cardW / 2, acy = pa.y + hA / 2;
+      const bcx = pb.x + cardW / 2, bcy = pb.y + hB / 2;
+      const dx = bcx - acx;
+      const dy = bcy - acy;
+
+      const preferVertical = mode === "waterfall"
+        ? (Math.abs(dy) >= 24 || Math.abs(dx) < cardW * 0.9)
+        : (mode === "radial" && Math.abs(dy) > Math.abs(dx) * 0.78);
+
+      let x1, y1, cx1, cy1, cx2, cy2, x2, y2;
+      if (preferVertical) {
+        if (dy >= 0) {
+          x1 = acx; y1 = pa.y + hA;
+          x2 = bcx; y2 = pb.y;
+        } else {
+          x1 = acx; y1 = pa.y;
+          x2 = bcx; y2 = pb.y + hB;
+        }
+        const ky = Math.max(28, Math.abs(y2 - y1) * 0.46) * (dy >= 0 ? 1 : -1);
+        cx1 = x1; cy1 = y1 + ky;
+        cx2 = x2; cy2 = y2 - ky;
+      } else {
+        if (dx >= 0) {
+          x1 = pa.x + cardW; y1 = acy;
+          x2 = pb.x; y2 = bcy;
+        } else {
+          x1 = pa.x; y1 = acy;
+          x2 = pb.x + cardW; y2 = bcy;
+        }
+        const kx = Math.max(34, Math.abs(x2 - x1) * 0.46) * (dx >= 0 ? 1 : -1);
+        cx1 = x1 + kx; cy1 = y1;
+        cx2 = x2 - kx; cy2 = y2;
+      }
+      const mx = Math.round(0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2);
+      const my = Math.round(0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2);
+      return {
+        d: `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`,
+        mx,
+        my,
+      };
+    }
 
     const edgeColor = (kind) => {
       if (kind === "xrdp") return "#00e070";
@@ -3252,69 +4242,206 @@
       return "#fb7185";
     };
 
-    const colHeadersSvg = tierTitles.map((tt, i) => `
-      <rect x="${colX[i]}" y="8" width="${cardW}" height="22" rx="4" fill="#0b1322" stroke="#1e3446" stroke-width="1" />
-      <text x="${colX[i] + 10}" y="22.5" fill="#7dd3fc" font-size="9.5" font-weight="800" font-family="monospace">${esc(tt)}</text>
-    `).join("");
+    const fitBounds = computeFitBounds();
+    accMapCam.cam.lastBounds = fitBounds;
 
-    const edgesSvg = edges.map((e) => {
-      const pa = posMap.get(e.from);
-      const pb = posMap.get(e.to);
-      if (!pa || !pb) return "";
-      const x1 = pa.x + cardW;
-      const y1 = pa.y + cardH / 2;
-      const x2 = pb.x;
-      const y2 = pb.y + cardH / 2;
-      const dx = Math.max(36, (x2 - x1) * 0.48);
-      const dPath = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    const edgesSvg = visEdges.map((e, idx) => {
+      const g = computeEdgeGeom(e.from, e.to);
+      if (!g.d) return "";
       const col = edgeColor(e.kind);
       const sw = Math.min(6.2, 1.5 + Math.log2(Math.max(1, Number(e.weight || 1)) + 1) * 0.85).toFixed(2);
-      const mx = Math.round((x1 + x2) / 2);
-      const my = Math.round((y1 + y2) / 2);
       const lbl = String(e.label || "");
       const pillW = Math.max(46, lbl.length * 6.1 + 14);
+      const dimmed = isoConnectedEdges && !isoConnectedEdges.has(`${e.from}->${e.to}`);
       return `
-        <g class="acc-topo-edge">
-          <path d="${dPath}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="${e.live ? "0.88" : "0.52"}" />
+        <g class="acc-topo-edge${dimmed ? " acc-topo-dimmed" : ""}" data-eidx="${idx}" data-from="${esc(e.from)}" data-to="${esc(e.to)}">
+          <path class="acc-edge-path" d="${g.d}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="${e.live ? "0.88" : "0.55"}" />
           ${lbl ? `
-            <rect x="${mx - pillW / 2}" y="${my - 9}" width="${pillW}" height="17" rx="8" fill="#070d17" stroke="${col}" stroke-opacity="0.7" stroke-width="1" />
-            <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-family="monospace">${esc(lbl)}</text>
+            <g class="acc-edge-pill" transform="translate(${g.mx},${g.my})">
+              <rect x="${-pillW / 2}" y="-9" width="${pillW}" height="17" rx="8" fill="#070d17" stroke="${col}" stroke-opacity="0.72" stroke-width="1" />
+              <text x="0" y="3" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-family="monospace">${esc(lbl)}</text>
+            </g>
           ` : ""}
         </g>`;
     }).join("");
 
     const nodesSvg = Array.from(posMap.values()).map(({ x, y, node }) => {
-      const isSelected =
+      if (node.isProbeStack) {
+        return `
+          <g class="acc-topo-node" data-nid="${esc(node.id)}" transform="translate(${x},${y})">
+            <rect class="acc-node-box" width="${cardW}" height="${stackCardH}" rx="6" fill="#231409" stroke="#facc15" stroke-width="1.6" />
+            <rect width="4" height="${stackCardH}" rx="2" fill="#facc15" />
+            <text x="11" y="19" fill="#fef08a" font-size="10.8" font-weight="800" font-family="monospace">${esc(node.title)}</text>
+            <g class="acc-expand-port" data-cid="${esc(node.id)}" data-cact="expand-probes" transform="translate(${cardW - 28},5)">
+              <title>Click + to re-expand collapsed probe cards: ${esc(node.subtitle)}</title>
+              <rect width="22" height="20" rx="6" fill="#3b2307" stroke="#facc15" stroke-width="1.5" />
+              <text x="11" y="14.5" text-anchor="middle" fill="#fef08a" font-size="13" font-weight="900" font-family="ui-monospace,monospace">+</text>
+            </g>
+          </g>`;
+      }
+
+      const isFilterMatch =
         (node.filter_type === "ip" && accessState.ipFilter === node.filter_value) ||
         (node.filter_type === "user" && accessState.userFilter === node.filter_value) ||
         (node.filter_type === "vector" && accessState.vecFilter === node.filter_value);
-      const borderCol = isSelected
+      const isCardSelected = accessState.selectedCards.has(node.id);
+      const isDimmed = isoConnectedNodes && !isoConnectedNodes.has(node.id);
+      const inEdges = inMap.get(node.id) || [];
+      const outEdges = outMap.get(node.id) || [];
+      const hiddenDirectEdges = outEdges.filter((e) => !visIdSet.has(e.to));
+      const hiddenCnt = hiddenDirectEdges.length ? countHiddenDownstream(node.id) : 0;
+      const cH = fullCardH;
+      const isFailedOnly = node.tier === 0 && outEdges.length === 0 && Number(node.fails || 0) > 0;
+
+      const borderCol = (isCardSelected || isFilterMatch)
         ? "#facc15"
-        : (node.live ? "#00e070" : (node.tier === 0 ? "#38bdf8" : (node.tier === 1 ? "#2dd4bf" : (node.tier === 2 ? "#f59e0b" : "#fb7185"))));
-      const bgCol = isSelected ? "#172235" : "#0b121e";
-      const tShort = String(node.title || "").slice(0, 27);
+        : (node.live
+          ? "#00e070"
+          : (isFailedOnly
+            ? "#ef4444"
+            : (node.tier === 0 ? "#38bdf8" : (node.tier === 1 ? "#2dd4bf" : (node.tier === 2 ? "#f59e0b" : "#fb7185")))));
+      const bgCol = (isCardSelected || isFilterMatch) ? "#19263b" : (isFailedOnly ? "#190c12" : "#0b121e");
+      const maxTitleChars = node.live ? 18 : 23;
+      const rawTitle = (isCardSelected ? "✓ " : "") + String(node.title || "");
+      const tShort = rawTitle.length > maxTitleChars ? rawTitle.slice(0, maxTitleChars - 1) + "…" : rawTitle;
       const sShort = String(node.subtitle || "").slice(0, 33);
       const mShort = String(node.metrics || "").slice(0, 34);
+
+      // Top-right button:
+      //  - Has previous card (inEdges.length > 0): [−] collapses THIS card into its previous card!
+      //  - Root card with outgoing children: toggles [−] / [+] on its children.
+      //  - Isolated Tier 0 probe (no parent, no child): [−] collapses into the compact [+] probe stack card.
+      let topAction = "tuck-self";
+      let topLbl = "−";
+      let topIsPlus = false;
+      let topTip = "Collapse this card into previous card";
+      if (inEdges.length === 0 && outEdges.length > 0) {
+        if (hiddenDirectEdges.length === outEdges.length) {
+          topAction = "expand-kids";
+          topLbl = "+";
+          topIsPlus = true;
+          topTip = "Click + to expand collapsed card(s)";
+        } else {
+          topAction = "tuck-kids";
+          topTip = "Collapse downstream card(s) into this card";
+        }
+      } else if (inEdges.length === 0 && outEdges.length === 0) {
+        topAction = "tuck-self";
+        topTip = "Collapse into compact [+] Probe summary card";
+      }
+      const bx = cardW - 25;
+      const liveX = bx - 38;
+
+      // Glowing [+] re-expand badge on the PREVIOUS card's outgoing edge whenever cards are collapsed into it!
+      let expandPortSvg = "";
+      if (hiddenDirectEdges.length > 0) {
+        const hiddenTitles = hiddenDirectEdges.map((e) => nodeById.get(e.to)?.title || e.to).slice(0, 4).join(", ");
+        const plusTxt = hiddenCnt > 1 ? `+${hiddenCnt}` : "+";
+        const pw = plusTxt.length > 1 ? 28 : 20;
+        const portX = mode === "waterfall" ? Math.round(cardW / 2 - pw / 2) : (cardW - Math.floor(pw / 2) + 2);
+        const portY = mode === "waterfall" ? (cH - 9) : Math.round(cH / 2 - 10);
+        expandPortSvg = `
+          <g class="acc-expand-port" data-cid="${esc(node.id)}" data-cact="expand-kids" transform="translate(${portX},${portY})">
+            <title>Click + to re-expand ${hiddenCnt} collapsed card(s): ${esc(hiddenTitles)}</title>
+            <rect width="${pw}" height="20" rx="10" fill="#3b2307" stroke="#facc15" stroke-width="1.6" />
+            <text x="${pw / 2}" y="14" text-anchor="middle" fill="#fef08a" font-size="${plusTxt.length > 1 ? "10.5" : "13"}" font-weight="900" font-family="ui-monospace,monospace">${esc(plusTxt)}</text>
+          </g>`;
+      }
+
       return `
-        <g class="acc-topo-node" data-ftype="${esc(node.filter_type)}" data-fval="${esc(node.filter_value)}" transform="translate(${x},${y})">
-          <rect class="acc-node-box" width="${cardW}" height="${cardH}" rx="6" fill="${bgCol}" stroke="${borderCol}" stroke-width="${isSelected ? "2.2" : "1.25"}" />
-          <rect width="4" height="${cardH}" rx="2" fill="${borderCol}" />
+        <g class="acc-topo-node${isCardSelected ? " card-selected" : ""}${isDimmed ? " acc-topo-dimmed" : ""}" data-nid="${esc(node.id)}" data-ftype="${esc(node.filter_type)}" data-fval="${esc(node.filter_value)}" transform="translate(${x},${y})">
+          <rect class="acc-node-box" width="${cardW}" height="${cH}" rx="6" fill="${bgCol}" stroke="${borderCol}" stroke-width="${(isCardSelected || isFilterMatch) ? "2.4" : "1.3"}" />
+          <rect width="4" height="${cH}" rx="2" fill="${borderCol}" />
           ${node.live ? `
-            <circle cx="${cardW - 38}" cy="14" r="3.5" fill="#00e070" />
-            <text x="${cardW - 31}" y="17.2" fill="#00e070" font-size="8.8" font-weight="800" font-family="monospace">LIVE</text>
+            <circle cx="${liveX}" cy="14" r="3.3" fill="#00e070" />
+            <text x="${liveX + 6}" y="17.2" fill="#00e070" font-size="8.6" font-weight="800" font-family="monospace">LIVE</text>
           ` : ""}
-          <text x="12" y="18" fill="#f8fafc" font-size="11.5" font-weight="700" font-family="monospace">${esc(tShort)}</text>
-          <text x="12" y="33.5" fill="#94a3b8" font-size="10" font-family="sans-serif">${esc(sShort)}</text>
-          <text x="12" y="49.5" fill="${node.fails > 0 ? "#fca5a5" : "#67e8f9"}" font-size="10" font-weight="600" font-family="monospace">${esc(mShort)}</text>
+          <text x="11" y="18" fill="${isCardSelected ? "#fef08a" : "#f8fafc"}" font-size="11.3" font-weight="700" font-family="monospace">${esc(tShort)}</text>
+          <text x="11" y="33.5" fill="#94a3b8" font-size="10" font-family="sans-serif">${esc(sShort)}</text>
+          <text x="11" y="49.5" fill="${node.fails > 0 ? "#fca5a5" : "#67e8f9"}" font-size="10" font-weight="600" font-family="monospace">${esc(mShort)}</text>
+          <g class="acc-collapse-btn" data-cid="${esc(node.id)}" data-cact="${topAction}" transform="translate(${bx},6)">
+            <title>${esc(topTip)}</title>
+            <rect width="19" height="16" rx="4" fill="${topIsPlus ? "#3b2307" : "#111b2a"}" stroke="${topIsPlus ? "#facc15" : "#3b5b6b"}" stroke-width="1.2" />
+            <text x="9.5" y="${topIsPlus ? "12" : "11.5"}" text-anchor="middle" fill="${topIsPlus ? "#fef08a" : "#f3f7fa"}" font-size="${topIsPlus ? "11.5" : "11"}" font-weight="800" font-family="ui-monospace,monospace">${topLbl}</text>
+          </g>
+          ${expandPortSvg}
         </g>`;
     }).join("");
 
-    const dispW = Math.round(svgW * accessState.topoZoom);
-    const dispH = Math.round(svgH * accessState.topoZoom);
-    stage.innerHTML = `<svg id="accTopoSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${dispW}" height="${dispH}">${colHeadersSvg}${edgesSvg}${nodesSvg}</svg>`;
+    stage.innerHTML = `
+      <svg id="accTopoSvg" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" style="display:block;width:100%;height:100%;overflow:visible">
+        <g id="accBackdropLayer">${backdropSvg}</g>
+        <g id="accEdgesLayer">${edgesSvg}</g>
+        <line id="accSnapV" x1="0" y1="-50000" x2="0" y2="50000" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
+        <line id="accSnapH" x1="-50000" y1="0" x2="50000" y2="0" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1" visibility="hidden" />
+        <g id="accNodesLayer">${nodesSvg}</g>
+        <rect id="accRubberBand" x="0" y="0" width="0" height="0" fill="rgba(56,189,248,0.15)" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="5,3" visibility="hidden" pointer-events="none" />
+      </svg>`;
 
-    stage.querySelectorAll(".acc-topo-node").forEach((el) => {
-      el.addEventListener("click", () => {
+    const svg = $("accTopoSvg");
+    const snapV = $("accSnapV");
+    const snapH = $("accSnapH");
+    const rubber = $("accRubberBand");
+
+    accMapCam.cam.autoFit = !!accessState.autoFit;
+    if (!accMapCam.cam.init || accessState.autoFit || opts.forceFit) {
+      accMapCam.fitToBounds(fitBounds, !!opts.animateFit);
+    } else {
+      accMapCam.applyNow();
+    }
+
+    function executeCollapseAction(cid, cact) {
+      if (cact === "expand-probes") {
+        for (const p of collapsedIsolatedProbes) accessState.tuckedCards.delete(p.id);
+      } else if (cact === "expand-kids") {
+        for (const e of (outMap.get(cid) || [])) accessState.tuckedCards.delete(e.to);
+      } else if (cact === "tuck-kids") {
+        for (const e of (outMap.get(cid) || [])) accessState.tuckedCards.add(e.to);
+      } else if (cact === "tuck-self") {
+        accessState.tuckedCards.add(cid);
+      }
+      saveAccessMapPrefs();
+      renderAccessTopologySvg(topo, { animateFit: accessState.autoFit });
+    }
+
+    svg.querySelectorAll(".acc-collapse-btn, .acc-expand-port").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        executeCollapseAction(btn.dataset.cid, btn.dataset.cact);
+      });
+    });
+
+    // Cursor-anchored smooth mouse-wheel zoom
+    svg.addEventListener("wheel", (e) => accMapCam.wheelZoom(e), { passive: false });
+
+    // Single/multi-card selection, zero-clip group drag with 8px magnetic snap, double-click quick filter, right-click expand/collapse
+    svg.querySelectorAll(".acc-topo-node").forEach((el) => {
+      const nid = el.dataset.nid;
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        if (nid === PROBE_STACK_ID) {
+          executeCollapseAction(nid, "expand-probes");
+          return;
+        }
+        const outEdges = outMap.get(nid) || [];
+        const inEdges = inMap.get(nid) || [];
+        const hasHiddenOut = outEdges.some((ed) => !visIdSet.has(ed.to));
+        if (hasHiddenOut) {
+          executeCollapseAction(nid, "expand-kids");
+        } else if (inEdges.length > 0 || outEdges.length === 0) {
+          executeCollapseAction(nid, "tuck-self");
+        } else {
+          executeCollapseAction(nid, "tuck-kids");
+        }
+      });
+
+      el.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (nid === PROBE_STACK_ID) {
+          executeCollapseAction(nid, "expand-probes");
+          return;
+        }
         const ft = el.dataset.ftype;
         const fv = el.dataset.fval;
         if (ft === "ip") accessState.ipFilter = accessState.ipFilter === fv ? "ALL" : fv;
@@ -3322,10 +4449,216 @@
         else if (ft === "vector") accessState.vecFilter = accessState.vecFilter === fv ? "ALL" : fv;
         loadAccessTab(false);
       });
+
+      el.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || e.target.closest(".acc-collapse-btn") || e.target.closest(".acc-expand-port")) return;
+        e.stopPropagation();
+        accMapCam.cancelAnim();
+        const startClientX = e.clientX;
+        const startClientY = e.clientY;
+        const startPt = svgClientPoint(svg, e.clientX, e.clientY);
+        const curEntry = posMap.get(nid);
+        if (!curEntry) return;
+
+        const movingIds = accessState.selectedCards.has(nid) && accessState.selectedCards.size > 1
+          ? Array.from(accessState.selectedCards).filter((id) => posMap.has(id))
+          : [nid];
+        const movingSet = new Set(movingIds);
+        const origMap = {};
+        for (const mid of movingIds) {
+          const me = posMap.get(mid);
+          origMap[mid] = { x: me.x, y: me.y };
+        }
+        let moved = false;
+        accessState.isDragging = true;
+        movingIds.forEach((mid) => svg.querySelector(`.acc-topo-node[data-nid="${CSS.escape(mid)}"]`)?.classList.add("dragging"));
+
+        const onMove = (me) => {
+          if (Math.abs(me.clientX - startClientX) > 3 || Math.abs(me.clientY - startClientY) > 3) moved = true;
+          if (!moved) return;
+          const curPt = svgClientPoint(svg, me.clientX, me.clientY);
+          const dx = curPt.x - startPt.x;
+          const dy = curPt.y - startPt.y;
+          let anchorX = Math.round(origMap[nid].x + dx);
+          let anchorY = Math.round(origMap[nid].y + dy);
+
+          let snappedX = false;
+          let snappedY = false;
+          for (const [otherId, op] of posMap.entries()) {
+            if (movingSet.has(otherId)) continue;
+            if (!snappedX && Math.abs(anchorX - op.x) <= 8) {
+              anchorX = op.x;
+              snapV.setAttribute("x1", anchorX);
+              snapV.setAttribute("x2", anchorX);
+              snapV.setAttribute("visibility", "visible");
+              snappedX = true;
+            }
+            if (!snappedY && Math.abs(anchorY - op.y) <= 8) {
+              anchorY = op.y;
+              snapH.setAttribute("y1", anchorY);
+              snapH.setAttribute("y2", anchorY);
+              snapH.setAttribute("visibility", "visible");
+              snappedY = true;
+            }
+          }
+          if (!snappedX) snapV.setAttribute("visibility", "hidden");
+          if (!snappedY) snapH.setAttribute("visibility", "hidden");
+
+          const effDx = anchorX - origMap[nid].x;
+          const effDy = anchorY - origMap[nid].y;
+          for (const mid of movingIds) {
+            const nx = Math.round(origMap[mid].x + effDx);
+            const ny = Math.round(origMap[mid].y + effDy);
+            const pEntry = posMap.get(mid);
+            if (pEntry) {
+              pEntry.x = nx;
+              pEntry.y = ny;
+            }
+            savedPos[mid] = { x: nx, y: ny };
+            svg.querySelector(`.acc-topo-node[data-nid="${CSS.escape(mid)}"]`)?.setAttribute("transform", `translate(${nx},${ny})`);
+          }
+
+          svg.querySelectorAll(".acc-topo-edge").forEach((eg) => {
+            if (movingSet.has(eg.dataset.from) || movingSet.has(eg.dataset.to)) {
+              const g = computeEdgeGeom(eg.dataset.from, eg.dataset.to);
+              const pathEl = eg.querySelector(".acc-edge-path");
+              if (pathEl && g.d) pathEl.setAttribute("d", g.d);
+              const pillEl = eg.querySelector(".acc-edge-pill");
+              if (pillEl) pillEl.setAttribute("transform", `translate(${g.mx},${g.my})`);
+            }
+          });
+        };
+
+        const onUp = (ue) => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          accessState.isDragging = false;
+          movingIds.forEach((mid) => svg.querySelector(`.acc-topo-node[data-nid="${CSS.escape(mid)}"]`)?.classList.remove("dragging"));
+          snapV.setAttribute("visibility", "hidden");
+          snapH.setAttribute("visibility", "hidden");
+
+          if (!moved) {
+            if (nid === PROBE_STACK_ID) {
+              executeCollapseAction(nid, "expand-probes");
+              return;
+            }
+            if (ue.ctrlKey || ue.metaKey || ue.shiftKey) {
+              if (accessState.selectedCards.has(nid)) accessState.selectedCards.delete(nid);
+              else accessState.selectedCards.add(nid);
+            } else {
+              if (accessState.selectedCards.size === 1 && accessState.selectedCards.has(nid)) {
+                accessState.selectedCards.clear();
+                accessState.isolatedCards.clear();
+              } else {
+                accessState.selectedCards.clear();
+                accessState.selectedCards.add(nid);
+                if (accessState.isolatedCards.size > 0) {
+                  accessState.isolatedCards = new Set([nid]);
+                }
+              }
+            }
+            renderAccessTopologySvg(topo);
+          } else {
+            // Keep camera locked right where user placed the card — zero disappearing or snapping!
+            accMapCam.cam.lastBounds = computeFitBounds();
+            accMapCam.setAutoFit(false);
+            accMapCam.applyNow();
+            saveAccessMapPrefs();
+          }
+        };
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+
+    // Double-click empty background smoothly auto-fits all cards
+    svg.addEventListener("dblclick", (e) => {
+      if (!e.target.closest(".acc-topo-node")) {
+        accMapCam.fitToBounds(computeFitBounds(), true);
+        saveAccessMapPrefs();
+      }
+    });
+
+    // Empty background: Shift+Drag or ⬚ Select draws rubber-band marquee; plain drag pans camera smoothly at any zoom!
+    svg.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest(".acc-topo-node")) return;
+      accMapCam.cancelAnim();
+      const doBox = accessState.boxSelectMode || e.shiftKey;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let dragged = false;
+
+      if (doBox) {
+        const p0 = svgClientPoint(svg, e.clientX, e.clientY);
+        const bm = (me) => {
+          if (Math.abs(me.clientX - sx) > 3 || Math.abs(me.clientY - sy) > 3) dragged = true;
+          const p1 = svgClientPoint(svg, me.clientX, me.clientY);
+          const rx = Math.min(p0.x, p1.x), ry = Math.min(p0.y, p1.y);
+          const rw = Math.abs(p1.x - p0.x), rh = Math.abs(p1.y - p0.y);
+          rubber.setAttribute("x", rx);
+          rubber.setAttribute("y", ry);
+          rubber.setAttribute("width", rw);
+          rubber.setAttribute("height", rh);
+          rubber.setAttribute("visibility", "visible");
+        };
+        const bu = (ue) => {
+          window.removeEventListener("mousemove", bm);
+          window.removeEventListener("mouseup", bu);
+          rubber.setAttribute("visibility", "hidden");
+          if (dragged) {
+            const p1 = svgClientPoint(svg, ue.clientX, ue.clientY);
+            const rx1 = Math.min(p0.x, p1.x), ry1 = Math.min(p0.y, p1.y);
+            const rx2 = Math.max(p0.x, p1.x), ry2 = Math.max(p0.y, p1.y);
+            if (!ue.ctrlKey && !ue.metaKey) accessState.selectedCards.clear();
+            for (const [id, entry] of posMap.entries()) {
+              if (id === PROBE_STACK_ID) continue;
+              const h = getCardH(id);
+              if (entry.x + cardW >= rx1 && entry.x <= rx2 && entry.y + h >= ry1 && entry.y <= ry2) {
+                accessState.selectedCards.add(id);
+              }
+            }
+            renderAccessTopologySvg(topo);
+          } else if (accessState.selectedCards.size > 0 || accessState.isolatedCards.size > 0) {
+            accessState.selectedCards.clear();
+            accessState.isolatedCards.clear();
+            renderAccessTopologySvg(topo);
+          }
+        };
+        window.addEventListener("mousemove", bm);
+        window.addEventListener("mouseup", bu);
+        return;
+      }
+
+      const startCx = accMapCam.cam.cx;
+      const startCy = accMapCam.cam.cy;
+      stage.classList.add("grabbing");
+      const pm = (me) => {
+        if (Math.abs(me.clientX - sx) > 3 || Math.abs(me.clientY - sy) > 3) dragged = true;
+        if (!dragged) return;
+        accMapCam.setAutoFit(false);
+        accMapCam.cam.cx = startCx - (me.clientX - sx) / accMapCam.cam.zoom;
+        accMapCam.cam.cy = startCy - (me.clientY - sy) / accMapCam.cam.zoom;
+        accMapCam.applyNow();
+      };
+      const pu = () => {
+        window.removeEventListener("mousemove", pm);
+        window.removeEventListener("mouseup", pu);
+        stage.classList.remove("grabbing");
+        if (dragged) {
+          saveAccessMapPrefs();
+        } else if (accessState.selectedCards.size > 0 || accessState.isolatedCards.size > 0) {
+          accessState.selectedCards.clear();
+          accessState.isolatedCards.clear();
+          renderAccessTopologySvg(topo);
+        }
+      };
+      window.addEventListener("mousemove", pm);
+      window.addEventListener("mouseup", pu);
     });
   }
 
-  // Client Micro-Renderer 2: Stacked Daily / Hourly Activity Timeline SVG (Click Day to Zoom!)
+  // Client Micro-Renderer 2: Stacked Daily / Hourly Activity Timeline SVG (Tight Proportional Height)
   function renderAccessTimelineSvg(tl) {
     const box = $("accTimelineChart");
     if (!box) return;
@@ -3336,12 +4669,12 @@
         : "DAILY AUTHENTICATION & SESSION TIMELINE";
     }
     if (!buckets.length) {
-      box.innerHTML = `<div class="empty-state" style="padding:28px 8px">No timeline activity in window.</div>`;
+      box.innerHTML = `<div class="empty-state" style="padding:18px 8px">No timeline activity in window.</div>`;
       return;
     }
 
-    const w = 520, h = 175;
-    const padL = 32, padR = 10, padT = 12, padB = 30;
+    const w = 520, h = 136;
+    const padL = 30, padR = 10, padT = 8, padB = 20;
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
 
@@ -3356,7 +4689,7 @@
       const val = Math.round(maxTot * frac);
       return `
         <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#192838" stroke-width="1" />
-        <text x="${padL - 5}" y="${y + 3}" text-anchor="end" fill="#64748b" font-size="9" font-family="monospace">${val}</text>`;
+        <text x="${padL - 5}" y="${y + 3}" text-anchor="end" fill="#64748b" font-size="8.8" font-family="monospace">${val}</text>`;
     }).join("");
 
     const step = plotW / buckets.length;
@@ -3385,7 +4718,7 @@
       }
       const tip = `${b.key} — SSH: ${b.ssh}, XRDP: ${b.xrdp}, Console: ${b.console}, su/sudo: ${b.priv}, Failed: ${b.fail}`;
       const lblSvg = (idx % labelEvery === 0 || idx === buckets.length - 1)
-        ? `<text x="${xCenter.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#94a3b8" font-size="8.8" font-family="monospace">${esc(b.label)}</text>`
+        ? `<text x="${xCenter.toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="#94a3b8" font-size="8.6" font-family="monospace">${esc(b.label)}</text>`
         : "";
       return `
         <g class="acc-tbar-hit" data-bkey="${esc(b.key)}" data-gran="${esc(tl.granularity)}">
@@ -3396,12 +4729,12 @@
         </g>`;
     }).join("");
 
-    box.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:100%">${gridSvg}${barsSvg}</svg>`;
+    box.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:auto">${gridSvg}${barsSvg}</svg>`;
 
     box.querySelectorAll(".acc-tbar-hit").forEach((g) => {
       g.addEventListener("click", () => {
         if (g.dataset.gran !== "day") return;
-        const dayStr = g.dataset.bkey; // YYYY-MM-DD
+        const dayStr = g.dataset.bkey;
         const startDt = new Date(`${dayStr}T00:00:00`);
         const endDt = new Date(`${dayStr}T23:59:59`);
         if (isNaN(startDt.getTime())) return;
@@ -3618,17 +4951,210 @@
     toast("Syncing latest OS auth & session delta via sidecar…");
     loadAccessTab(true);
   });
-  $("btnAccZoomIn")?.addEventListener("click", () => {
-    accessState.topoZoom = Math.min(1.65, accessState.topoZoom + 0.15);
+  document.querySelectorAll("#accLayoutGroup button[data-acc-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.accLayout;
+      if (!["flow", "waterfall", "radial"].includes(m)) return;
+      accessState.layoutMode = m;
+      accessState.autoFit = true;
+      accMapCam.setAutoFit(true);
+      syncAccessLayoutButtons();
+      saveAccessMapPrefs();
+      if (accessState.data) renderAccessTopologySvg(accessState.data.topology, { forceFit: true, animateFit: true });
+    });
+  });
+
+  // Right Single-Graph Dock View Selector & Draggable Vertical Resizer (60fps in-place viewBox update!)
+  document.querySelectorAll("#accDockModeGroup button[data-dock-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = btn.dataset.dockView;
+      if (!["all", "timeline", "ips", "accounts", "ledger"].includes(v)) return;
+      accessState.dockView = v;
+      applyAccessDockLayout();
+      saveAccessMapPrefs();
+      accMapCam.onResize();
+    });
+  });
+  $("btnAccToggleDock")?.addEventListener("click", () => {
+    accessState.dockHidden = !accessState.dockHidden;
+    applyAccessDockLayout();
+    saveAccessMapPrefs();
+    requestAnimationFrame(() => accMapCam.onResize());
+  });
+  $("accSplitResizer")?.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const resizer = $("accSplitResizer");
+    const dock = $("accSideDock");
+    if (!dock) return;
+    const startX = e.clientX;
+    const startW = dock.getBoundingClientRect().width;
+    accessState.isSplitterResizing = true;
+    resizer.classList.add("resizing");
+    const onMv = (me) => {
+      const nw = Math.max(285, Math.min(Math.floor(window.innerWidth * 0.68), Math.round(startW - (me.clientX - startX))));
+      accessState.dockWidth = nw;
+      dock.style.flexBasis = `${nw}px`;
+      dock.style.width = `${nw}px`;
+      accMapCam.onResize();
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMv);
+      window.removeEventListener("mouseup", onUp);
+      accessState.isSplitterResizing = false;
+      resizer.classList.remove("resizing");
+      saveAccessMapPrefs();
+      accMapCam.onResize();
+    };
+    window.addEventListener("mousemove", onMv);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  // Multi-Card Selection & Group Controls on Access Topology Map
+  $("btnAccBoxSelect")?.addEventListener("click", () => {
+    accessState.boxSelectMode = !accessState.boxSelectMode;
     if (accessState.data) renderAccessTopologySvg(accessState.data.topology);
+  });
+  $("btnAccIsolateSel")?.addEventListener("click", () => {
+    if (!accessState.data) return;
+    if (accessState.isolatedCards.size > 0) {
+      accessState.isolatedCards.clear();
+    } else if (accessState.selectedCards.size > 0) {
+      accessState.isolatedCards = new Set(accessState.selectedCards);
+    }
+    renderAccessTopologySvg(accessState.data.topology);
+  });
+  $("btnAccAlignRow")?.addEventListener("click", () => {
+    const topo = accessState.data && accessState.data.topology;
+    if (!topo || accessState.selectedCards.size < 2) return toast("Select 2+ cards to align.");
+    const mode = accessState.layoutMode;
+    const sp = accessState.nodePositions[mode] || (accessState.nodePositions[mode] = {});
+    // Capture current rendered coordinates from DOM transforms if not yet dragged
+    const coords = [];
+    for (const id of accessState.selectedCards) {
+      const el = document.querySelector(`#accTopoSvg .acc-topo-node[data-nid="${CSS.escape(id)}"]`);
+      const m = el ? /translate\(([-\d.]+),\s*([-\d.]+)\)/.exec(el.getAttribute("transform") || "") : null;
+      const cur = sp[id] || (m ? { x: Number(m[1]), y: Number(m[2]) } : null);
+      if (cur) coords.push({ id, x: cur.x, y: cur.y });
+    }
+    if (coords.length < 2) return;
+    coords.sort((a, b) => a.x - b.x);
+    const avgY = Math.round(coords.reduce((s, c) => s + c.y, 0) / coords.length);
+    let minNextX = coords[0].x;
+    for (const c of coords) {
+      const nx = Math.max(minNextX, c.x);
+      sp[c.id] = { x: nx, y: avgY };
+      minNextX = nx + 252;
+    }
+    saveAccessMapPrefs();
+    renderAccessTopologySvg(topo);
+  });
+  $("btnAccAlignCol")?.addEventListener("click", () => {
+    const topo = accessState.data && accessState.data.topology;
+    if (!topo || accessState.selectedCards.size < 2) return toast("Select 2+ cards to align.");
+    const mode = accessState.layoutMode;
+    const sp = accessState.nodePositions[mode] || (accessState.nodePositions[mode] = {});
+    const coords = [];
+    for (const id of accessState.selectedCards) {
+      const el = document.querySelector(`#accTopoSvg .acc-topo-node[data-nid="${CSS.escape(id)}"]`);
+      const m = el ? /translate\(([-\d.]+),\s*([-\d.]+)\)/.exec(el.getAttribute("transform") || "") : null;
+      const cur = sp[id] || (m ? { x: Number(m[1]), y: Number(m[2]) } : null);
+      if (cur) coords.push({ id, x: cur.x, y: cur.y });
+    }
+    if (coords.length < 2) return;
+    coords.sort((a, b) => a.y - b.y);
+    const avgX = Math.round(coords.reduce((s, c) => s + c.x, 0) / coords.length);
+    let minNextY = coords[0].y;
+    for (const c of coords) {
+      const ny = Math.max(minNextY, c.y);
+      sp[c.id] = { x: avgX, y: ny };
+      minNextY = ny + 74;
+    }
+    saveAccessMapPrefs();
+    renderAccessTopologySvg(topo);
+  });
+  $("btnAccFoldSel")?.addEventListener("click", () => {
+    const topo = accessState.data && accessState.data.topology;
+    if (!topo || !accessState.selectedCards.size) return;
+    const edges = topo.edges || [];
+    const hasParent = new Set(edges.map((e) => e.to));
+    for (const id of Array.from(accessState.selectedCards)) {
+      if (hasParent.has(id) || !edges.some((e) => e.from === id)) {
+        accessState.tuckedCards.add(id);
+      } else {
+        edges.filter((e) => e.from === id).forEach((e) => accessState.tuckedCards.add(e.to));
+      }
+    }
+    accessState.selectedCards.clear();
+    saveAccessMapPrefs();
+    renderAccessTopologySvg(topo, { animateFit: accessState.autoFit });
+  });
+  $("btnAccClearSel")?.addEventListener("click", () => {
+    accessState.selectedCards.clear();
+    accessState.isolatedCards.clear();
+    if (accessState.data) renderAccessTopologySvg(accessState.data.topology);
+  });
+
+  $("btnAccFoldFailed")?.addEventListener("click", () => {
+    const topo = accessState.data && accessState.data.topology;
+    if (!topo) return;
+    const outIds = new Set((topo.edges || []).map((e) => e.from));
+    const failedLeaves = (topo.nodes || []).filter((n) => n.tier === 0 && !outIds.has(n.id));
+    if (!failedLeaves.length) return toast("No failed-only probe IPs in current window.");
+    const allAlreadyTucked = failedLeaves.every((n) => accessState.tuckedCards.has(n.id));
+    for (const n of failedLeaves) {
+      if (allAlreadyTucked) accessState.tuckedCards.delete(n.id);
+      else accessState.tuckedCards.add(n.id);
+    }
+    saveAccessMapPrefs();
+    renderAccessTopologySvg(topo, { animateFit: accessState.autoFit });
+    toast(allAlreadyTucked ? "Expanded failed-only source IP cards." : `Collapsed ${failedLeaves.length} failed-only probe card(s) into [+] summary pill.`);
+  });
+  $("btnAccCollapseAll")?.addEventListener("click", () => {
+    const topo = accessState.data && accessState.data.topology;
+    if (!topo) return;
+    for (const n of (topo.nodes || [])) {
+      if (n.tier >= 2) accessState.tuckedCards.add(n.id);
+    }
+    saveAccessMapPrefs();
+    renderAccessTopologySvg(topo, { animateFit: accessState.autoFit });
+    toast("Collapsed Accounts & Privilege cards into Entry Vectors — click + on Entry Vectors to expand.");
+  });
+  $("btnAccExpandAll")?.addEventListener("click", () => {
+    accessState.tuckedCards.clear();
+    saveAccessMapPrefs();
+    if (accessState.data) renderAccessTopologySvg(accessState.data.topology, { animateFit: accessState.autoFit });
+    toast("Expanded all collapsed topology cards.");
+  });
+  $("btnAccResetLayout")?.addEventListener("click", () => {
+    accessState.nodePositions[accessState.layoutMode] = {};
+    accessState.autoFit = true;
+    accMapCam.setAutoFit(true);
+    saveAccessMapPrefs();
+    if (accessState.data) renderAccessTopologySvg(accessState.data.topology, { forceFit: true, animateFit: true });
+    toast("Reset topology card positions & smoothly fitted to screen.");
+  });
+  $("btnAccFit")?.addEventListener("click", () => {
+    accessState.autoFit = true;
+    accMapCam.setAutoFit(true);
+    saveAccessMapPrefs();
+    if (accessState.data && accMapCam.cam.lastBounds) {
+      accMapCam.fitToBounds(accMapCam.cam.lastBounds, true);
+    } else if (accessState.data) {
+      renderAccessTopologySvg(accessState.data.topology, { forceFit: true, animateFit: true });
+    }
+  });
+  $("btnAccZoomIn")?.addEventListener("click", () => {
+    accMapCam.stepZoom(+10);
+    saveAccessMapPrefs();
   });
   $("btnAccZoomOut")?.addEventListener("click", () => {
-    accessState.topoZoom = Math.max(0.65, accessState.topoZoom - 0.15);
-    if (accessState.data) renderAccessTopologySvg(accessState.data.topology);
+    accMapCam.stepZoom(-10);
+    saveAccessMapPrefs();
   });
-  $("btnAccZoomFit")?.addEventListener("click", () => {
-    accessState.topoZoom = 1.0;
-    if (accessState.data) renderAccessTopologySvg(accessState.data.topology);
+  $("btnAccZoom100")?.addEventListener("click", () => {
+    accMapCam.zoomTo100();
+    saveAccessMapPrefs();
   });
   $("btnAccExportSvg")?.addEventListener("click", () => {
     const svg = $("accTopoSvg");
@@ -3639,23 +5165,215 @@
     a.download = `securepc-access-topology-${Date.now()}.svg`;
     a.click();
   });
+
+  // Pop-Out Resizable Multi-Monitor Live Map Window (?popout=access|forensics)
+  function activateInlinePopoutMode(kind) {
+    state.popoutMode = kind;
+    state.inlinePopoutActive = true;
+    document.body.classList.add("popout-map-mode", `popout-${kind}`);
+    $("popoutTopBar")?.classList.remove("hidden");
+    $("popoutAccessQuickRange")?.classList.toggle("hidden", kind !== "access");
+    if ($("popoutTitle")) {
+      $("popoutTitle").textContent = kind === "forensics"
+        ? "SECUREPC — LIVE PROCESS FORENSICS FLOW MAP"
+        : "SECUREPC — LIVE ACCESS TOPOLOGY & PRIVILEGE MAP";
+    }
+    switchTab(kind);
+    setTimeout(() => {
+      if (kind === "access" && accessState.data) renderAccessTopologySvg(accessState.data.topology);
+      if (kind === "forensics" && state.forensicReport) renderFlowGraph(state.forensicReport);
+    }, 60);
+  }
+
+  function openPopoutMapWindow(kind, extraQuery = "") {
+    const url = `/?popout=${encodeURIComponent(kind)}${extraQuery}#${encodeURIComponent(kind)}`;
+    const winName = kind === "forensics" ? "SecurePCForensicsMapWindow" : "SecurePCAccessMapWindow";
+    const features = "popup=yes,width=1480,height=920,left=60,top=45,resizable=yes,scrollbars=no";
+    const w = window.open(url, winName, features);
+    if (w) {
+      try { w.focus(); } catch (_) {}
+      toast("Opened resizable Live Map window — drag it to any screen; stays live-updating until closed.");
+    } else {
+      // Fallback to in-window full-screen map mode if browser blocked popup
+      activateInlinePopoutMode(kind);
+    }
+  }
+
+  $("btnAccPopout")?.addEventListener("click", () => openPopoutMapWindow("access"));
+  $("btnPopoutFullscreen")?.addEventListener("click", () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  });
+  $("btnPopoutClose")?.addEventListener("click", () => {
+    if (state.inlinePopoutActive) {
+      state.inlinePopoutActive = false;
+      state.popoutMode = "";
+      document.body.classList.remove("popout-map-mode", "popout-access", "popout-forensics");
+      $("popoutTopBar")?.classList.add("hidden");
+      setTimeout(() => {
+        if (accessState.data && state.activeTab === "access") renderAccessTopologySvg(accessState.data.topology);
+        if (state.forensicReport && state.activeTab === "forensics") renderFlowGraph(state.forensicReport);
+      }, 50);
+      return;
+    }
+    window.close();
+    // If window was opened directly as a tab rather than window.open, exit popout mode cleanly
+    setTimeout(() => {
+      if (!window.closed) {
+        window.location.replace(`/#${state.popoutMode || "access"}`);
+      }
+    }, 150);
+  });
+  document.querySelectorAll("#popoutAccessQuickRange button[data-pop-range]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyAccessPresetWindow(btn.dataset.popRange, true);
+      syncAccessLayoutButtons();
+    });
+  });
+  $("btnPopoutSync")?.addEventListener("click", () => {
+    if (state.popoutMode === "forensics" && state.forensicReport?.target?.pid > 0) {
+      loadForensics(state.forensicReport.target.pid, "", true);
+    } else {
+      loadAccessTab(true);
+    }
+  });
+
+  // Map keyboard shortcuts (+/=, -, 0, F to Fit, Escape to clear selection) when not typing in form controls
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (accessState.selectedCards.size > 0 || accessState.isolatedCards.size > 0 || accessState.boxSelectMode) {
+        accessState.selectedCards.clear();
+        accessState.isolatedCards.clear();
+        accessState.boxSelectMode = false;
+        if (accessState.data && (state.activeTab === "access" || state.popoutMode === "access")) {
+          renderAccessTopologySvg(accessState.data.topology);
+        }
+      }
+      if (state.fgSelectedCards.size > 0 || state.fgBoxSelectMode) {
+        state.fgSelectedCards.clear();
+        state.fgBoxSelectMode = false;
+        if (state.forensicReport && (state.activeTab === "forensics" || state.popoutMode === "forensics")) {
+          renderFlowGraph(state.forensicReport);
+        }
+      }
+      return;
+    }
+
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!$("modalBackdrop")?.classList.contains("hidden")) return;
+
+    const onAccess = state.activeTab === "access" || state.popoutMode === "access";
+    const onForensics = (state.activeTab === "forensics" || state.popoutMode === "forensics") && !!state.forensicReport;
+    if (!onAccess && !onForensics) return;
+
+    const activeCam = onAccess ? accMapCam : fgMapCam;
+    if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      activeCam.stepZoom(+10);
+      if (onAccess) saveAccessMapPrefs();
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      activeCam.stepZoom(-10);
+      if (onAccess) saveAccessMapPrefs();
+    } else if (e.key === "0") {
+      e.preventDefault();
+      activeCam.zoomTo100();
+      if (onAccess) saveAccessMapPrefs();
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      if (activeCam.cam.lastBounds) activeCam.fitToBounds(activeCam.cam.lastBounds, true);
+      if (onAccess) saveAccessMapPrefs();
+    }
+  });
+
+  // In-place 60fps ResizeObserver: updates camera viewBox WITHOUT destroying or flickering SVG DOM!
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (accessState.isDragging || state.fgIsDragging) return;
+      if (state.activeTab === "access" || state.popoutMode === "access") {
+        accMapCam.onResize();
+      }
+      if ((state.activeTab === "forensics" || state.popoutMode === "forensics") && state.forensicReport) {
+        fgMapCam.onResize();
+      }
+    });
+    if ($("accTopoStage")) ro.observe($("accTopoStage"));
+    if ($("flowGraphStage")) ro.observe($("flowGraphStage"));
+  }
+
   $("btnAccViewIpSum")?.addEventListener("click", () => switchAccessLedgerView("ip_summary"));
   $("btnAccViewEvents")?.addEventListener("click", () => switchAccessLedgerView("events"));
   $("accTableSearch")?.addEventListener("input", renderAccessTablesOnly);
 
-  // Sleep-When-Hidden Live Timer: 0 requests and 0% UI load unless #pane-access is open & visible!
+  // Live Timer: updates continuously in Pop-Out Map Window (even on a separate monitor!)
+  // or when #pane-access is the active visible tab; skips while user is actively dragging/resizing.
   setInterval(() => {
-    if (state.activeTab === "access" && !document.hidden && $("accLiveToggle")?.checked) {
+    if (accessState.isDragging || accessState.isSplitterResizing || state.fgIsDragging) return;
+    if (state.popoutMode === "access") {
+      loadAccessTab(false);
+    } else if (state.popoutMode === "forensics" && state.forensicReport?.target?.pid > 0) {
+      loadForensics(state.forensicReport.target.pid, "", true);
+    } else if (state.activeTab === "access" && !document.hidden && $("accLiveToggle")?.checked) {
       loadAccessTab(false);
     }
-  }, 6000);
+  }, 5000);
 
-  // Bootstrap + SSE
+  // Coalesced Live Table Scheduler (prevents background SSE packet bursts from thrashing DOM when viewing other tabs)
+  let liveTableRafTimer = null;
+  function scheduleLiveTableRender() {
+    if ($("livePause")?.checked || document.hidden || state.activeTab !== "live") return;
+    if (liveTableRafTimer) return;
+    liveTableRafTimer = setTimeout(() => {
+      liveTableRafTimer = null;
+      if (!$("livePause")?.checked && state.activeTab === "live") {
+        renderLiveTable();
+      }
+    }, 180);
+  }
+
+  // Bootstrap + SSE (supports ?popout=access|forensics standalone resizable live map window)
   async function init() {
     initSortableMovableTables();
     syncIgnoreRulesQuiet();
+
+    const urlParams = new URLSearchParams(location.search);
+    const popKind = (urlParams.get("popout") || "").trim().toLowerCase();
+    if (popKind === "access" || popKind === "forensics") {
+      state.popoutMode = popKind;
+      document.body.classList.add("popout-map-mode", `popout-${popKind}`);
+      $("popoutTopBar")?.classList.remove("hidden");
+      $("popoutAccessQuickRange")?.classList.toggle("hidden", popKind !== "access");
+      document.title = popKind === "forensics"
+        ? "SecurePC — Live Process Forensics Flow Map"
+        : "SecurePC — Live Access Topology & Privilege Map";
+      if ($("popoutTitle")) $("popoutTitle").textContent = document.title.toUpperCase();
+      switchTab(popKind);
+      if (popKind === "forensics") {
+        const qPid = Number(urlParams.get("pid") || 0);
+        if (qPid > 0) {
+          if ($("forensicsPidInput")) $("forensicsPidInput").value = String(qPid);
+          state.fgAutoFit = true;
+          await loadForensics(qPid);
+        }
+      } else {
+        accessState.autoFit = true;
+        accMapCam.setAutoFit(true);
+        await loadAccessTab(false);
+      }
+      return;
+    }
+
+    const validTabs = ["live", "lan", "blocked", "whitelist", "ignored", "scanner", "policy", "forensics", "access", "privesc", "hardening", "about"];
     const hash = (location.hash || "").replace("#", "");
-    if (["live", "lan", "blocked", "whitelist", "ignored", "scanner", "policy", "forensics", "access", "privesc", "hardening", "about"].includes(hash)) switchTab(hash);
+    if (validTabs.includes(hash)) switchTab(hash);
+    window.addEventListener("hashchange", () => {
+      const h = (location.hash || "").replace("#", "");
+      if (!state.popoutMode && validTabs.includes(h) && state.activeTab !== h) switchTab(h);
+    });
 
     const [liveRes, lanRes] = await Promise.all([apiGet("/api/v1/live?limit=200"), apiGet("/api/v1/lan?limit=100")]);
     if (lanRes.ok) {
@@ -3666,7 +5384,7 @@
       state.liveEvents = liveRes.data.events || [];
       state.rates = liveRes.data.rates || [];
       renderStatus(liveRes.data.status);
-      renderLiveTable();
+      if (!state.activeTab || state.activeTab === "live") renderLiveTable();
       drawSparkline();
       populateObservedProcesses();
     }
@@ -3680,12 +5398,12 @@
           if (msg.rate) {
             state.rates.push(msg.rate);
             if (state.rates.length > 60) state.rates.shift();
-            drawSparkline();
+            if (!document.hidden) drawSparkline();
           }
         } else if (msg.type === "event" && msg.event) {
           state.liveEvents.unshift(msg.event);
           if (state.liveEvents.length > 350) state.liveEvents.pop();
-          if (!$("livePause").checked) renderLiveTable();
+          scheduleLiveTableRender();
         }
       } catch (_) {}
     };
