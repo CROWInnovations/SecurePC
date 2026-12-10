@@ -30,7 +30,31 @@ SOCK_PATH = "/run/securepc/control.sock"
 ENABLE_FW = os.path.join(SCRIPT_DIR, "enable-securepc-firewall.sh")
 
 
+def _log_app_event(ok: bool, action_lbl: str, message: str) -> None:  # SECUREPC_APP_LOGS_IDLE_PATCH_V8
+    import grp
+    import time
+    try:
+        os.makedirs(VAR_LOG_DIR, mode=0o750, exist_ok=True)
+        lp = os.path.join(VAR_LOG_DIR, "securepc-app.log")
+        created = not os.path.exists(lp)
+        lvl = "INFO" if ok else "ERROR"
+        ts_s = time.strftime("%Y-%m-%d %H:%M:%S %Z")
+        clean_m = (message or "").replace("\n", " ").strip()
+        with open(lp, "a", encoding="utf-8") as af:
+            af.write(f"[{ts_s}] [{lvl}] [admin:{action_lbl}] {clean_m}\n")
+        if created:
+            os.chmod(lp, 0o640)
+            try:
+                os.chown(lp, 0, grp.getgrnam("securepc").gr_gid)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def _out(ok: bool, message: str = "", **extra) -> int:
+    act_lbl = " ".join(sys.argv[1:3]).strip() if len(sys.argv) > 1 else "helper"
+    _log_app_event(ok, act_lbl, message)
     payload = {"ok": ok, "message": message}
     if not ok:
         payload["error"] = message
@@ -137,12 +161,17 @@ def main() -> int:
     args = sys.argv[2:]
 
     if action == "ack":
+        import time
         for fn in ("unread-alerts.log", "unread-non-us.log"):
             p = os.path.join(VAR_LOG_DIR, fn)
             if os.path.isfile(p):
                 with open(p, "w", encoding="utf-8"):
                     pass
-        return _out(True, "Cleared unread alert and Non-US flag queues.")
+        os.makedirs(VAR_LIB_DIR, mode=0o755, exist_ok=True)
+        ack_p = os.path.join(VAR_LIB_DIR, "last_ack_state.json")
+        with open(ack_p, "w", encoding="utf-8") as af:
+            json.dump({"last_ack_epoch": time.time()}, af)
+        return _out(True, "Acknowledged & cleared active alerts (archived records remain viewable via 'Show Ack\'d History').")
 
     if action == "reload":
         _reload_fw()
@@ -166,19 +195,510 @@ def main() -> int:
             subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
             return _out(True, f"Blocked domain {dom} via NFQUEUE DPI.")
 
-    if action == "allow":
-        if not args:
-            return _out(False, "Missing IP/CIDR.")
+    # SECUREPC_IGNORED_TAB_PATCH_V4: Manage /etc/securepc/ignore-rules.json (mutes alerts WITHOUT modifying nftables!)
+    # SECUREPC_APP_LOGS_IDLE_PATCH_V8: Manage SecurePC Software Log Policy & On-Demand Rollover/Prune
+    if action in ("log-policy", "log-rotate-now") or (action == "allow" and args and args[0].strip() in ("--log-policy", "--log-rotate-now")):
+        import time
+
+        is_rot_now = (action == "log-rotate-now") or (args and args[0].strip() == "--log-rotate-now")
+        lp_args = args[1:] if (args and args[0].strip() in ("--log-policy", "--log-rotate-now")) else list(args)
+        pol_path = os.path.join(CONF_DIR, "log-policy.json")
+        lr_path = "/etc/logrotate.d/securepc"
+
+        def _read_pol() -> dict:
+            d = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True}
+            if os.path.isfile(pol_path):
+                try:
+                    with open(pol_path, "r", encoding="utf-8") as rf:
+                        loaded = json.load(rf)
+                    if isinstance(loaded, dict):
+                        d.update(loaded)
+                except Exception:
+                    pass
+            return d
+
+        def _prune_expired_archives(days_keep: int) -> tuple[int, int]:
+            cutoff = time.time() - (days_keep * 86400.0)
+            removed_cnt = 0
+            freed_b = 0
+            if os.path.isdir(VAR_LOG_DIR):
+                for entry in os.scandir(VAR_LOG_DIR):
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    nm = entry.name
+                    # Never delete active SQLCipher DB or active primary .log/.jsonl files; prune only rotated archives (.1, .2.gz, etc.)
+                    if re.search(r"\.\d+(\.gz)?$", nm):
+                        try:
+                            st_e = entry.stat(follow_symlinks=False)
+                            if st_e.st_mtime < cutoff:
+                                os.unlink(entry.path)
+                                removed_cnt += 1
+                                freed_b += int(st_e.st_size)
+                        except OSError:
+                            pass
+            return removed_cnt, freed_b
+
+        if is_rot_now:
+            pol = _read_pol()
+            rot_ok = True
+            if os.path.isfile(lr_path) and os.path.exists("/usr/sbin/logrotate"):
+                pr_lr = subprocess.run(["/usr/sbin/logrotate", lr_path], capture_output=True, text=True, timeout=30)
+                rot_ok = (pr_lr.returncode == 0)
+            rem_c, freed_bytes = _prune_expired_archives(int(pol.get("retention_days", 90)))
+            freed_mb = freed_bytes / 1048576.0
+            return _out(
+                rot_ok,
+                f"Executed SecurePC log rollover check (max {pol['max_size_mb']} MB · {pol['retention_days']}-day retention); pruned {rem_c} expired archive(s) ({freed_mb:.2f} MiB freed).",
+            )
+
+        if len(lp_args) < 3:
+            return _out(False, "Usage: --log-policy <max_size_mb> <retention_days> <max_rotations> [compress_0_or_1]")
         try:
-            net = ipaddress.ip_network(args[0].strip(), strict=False)
+            max_mb = int(lp_args[0])
+            ret_days = int(lp_args[1])
+            max_rot = int(lp_args[2])
         except ValueError:
-            return _out(False, f"Invalid IP/CIDR: {args[0]}")
-        ok_net, net_err = _validate_safe_allow_net(net)
-        if not ok_net:
-            return _out(False, net_err)
-        _append_unique_line(os.path.join(CONF_DIR, "allowlist-ips.txt"), str(net))
+            return _out(False, "Max size, retention days, and archive count must be integers.")
+        if not (5 <= max_mb <= 1000):
+            return _out(False, "Max log size must be between 5 MB and 1000 MB.")
+        if not (7 <= ret_days <= 3650):
+            return _out(False, "Rollover retention timeframe must be between 7 and 3650 days.")
+        if not (2 <= max_rot <= 365):
+            return _out(False, "Rotated archive count must be between 2 and 365.")
+        comp_bool = True if len(lp_args) < 4 else (str(lp_args[3]).strip().lower() not in ("0", "false", "no"))
+
+        new_pol = {
+            "max_size_mb": max_mb,
+            "retention_days": ret_days,
+            "max_rotations": max_rot,
+            "compress": comp_bool,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        }
+        comp_block = "    compress\n    delaycompress\n" if comp_bool else ""
+        lr_text = (
+            f"# Managed by SecurePC Software Log Policy (SECUREPC_APP_LOGS_IDLE_PATCH_V8)\n"
+            f"/var/log/securepc/*.log /var/log/securepc/*.jsonl {{\n"
+            f"    daily\n"
+            f"    maxsize {max_mb}M\n"
+            f"    maxage {ret_days}\n"
+            f"    rotate {max_rot}\n"
+            f"{comp_block}"
+            f"    copytruncate\n"
+            f"    missingok\n"
+            f"    notifempty\n"
+            f"    create 0640 root securepc\n"
+            f"}}\n"
+        )
+        os.makedirs(CONF_DIR, mode=0o755, exist_ok=True)
+        tmp_lr = lr_path + f".tmp-{os.getpid()}"
+        with open(tmp_lr, "w", encoding="utf-8") as wf:
+            wf.write(lr_text)
+        os.chmod(tmp_lr, 0o644)
+        if os.path.exists("/usr/sbin/logrotate"):
+            chk_lr = subprocess.run(["/usr/sbin/logrotate", "-d", tmp_lr], capture_output=True, text=True, timeout=10)
+            if chk_lr.returncode != 0:
+                os.unlink(tmp_lr)
+                return _out(False, f"logrotate syntax check failed: {(chk_lr.stderr or chk_lr.stdout).strip()[:160]}")
+        os.replace(tmp_lr, lr_path)
+
+        tmp_pol = pol_path + f".tmp-{os.getpid()}"
+        with open(tmp_pol, "w", encoding="utf-8") as wf:
+            json.dump(new_pol, wf, indent=2)
+            wf.write("\n")
+        os.chmod(tmp_pol, 0o644)
+        os.replace(tmp_pol, pol_path)
+
+        rem_c, _ = _prune_expired_archives(ret_days)
+        return _out(
+            True,
+            f"Saved SecurePC Software Log Policy: {max_mb} MB max file size · {ret_days}-day rollover retention · {max_rot} archives ({'gzip' if comp_bool else 'uncompressed'})"
+            + (f" · pruned {rem_c} expired archive(s)." if rem_c else "."),
+        )
+
+    if action in ("ignore", "unignore") or (action == "allow" and args and args[0].strip() in ("--ignore", "--unignore")):
+        import hashlib
+        import time
+
+        is_unignore = (action == "unignore") or (args and args[0].strip() == "--unignore")
+        ig_args = args[1:] if (args and args[0].strip() in ("--ignore", "--unignore")) else list(args)
+        ig_path = os.path.join(CONF_DIR, "ignore-rules.json")
+
+        def _load_ig_rules() -> list[dict]:
+            if not os.path.isfile(ig_path):
+                return []
+            try:
+                with open(ig_path, "r", encoding="utf-8", errors="replace") as rf:
+                    data = json.load(rf)
+                return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+            except Exception:
+                return []
+
+        def _save_ig_rules(rules_list: list[dict]) -> None:
+            os.makedirs(CONF_DIR, mode=0o755, exist_ok=True)
+            tmp_ig = ig_path + f".tmp-{os.getpid()}"
+            with open(tmp_ig, "w", encoding="utf-8") as wf:
+                json.dump(rules_list, wf, indent=2)
+                wf.write("\n")
+                wf.flush()
+                os.fsync(wf.fileno())
+            os.chmod(tmp_ig, 0o644)
+            os.replace(tmp_ig, ig_path)
+
+        def _rule_matches_unread_line(rule: dict, line: str) -> bool:
+            s = line.strip()
+            if not s:
+                return False
+            r_proc = str(rule.get("process", "*")).strip().lower()
+            r_tgt = str(rule.get("target", "")).strip().lower()
+            r_kind = str(rule.get("target_kind", "")).strip().upper()
+            r_port = str(rule.get("port", "")).strip()
+
+            if r_proc and r_proc != "*":
+                m_b = re.search(r"\bBINARY=(\S+)", s)
+                m_sv = re.search(r"\bSERVICE=(.+?)(?:\s+USER=|\s+BINARY=|$)", s)
+                bin_base = os.path.basename(m_b.group(1)).lower() if m_b else ""
+                svc_raw = m_sv.group(1).strip().lower() if m_sv else ""
+                sw_in_parens = ""
+                if "(" in svc_raw and svc_raw.endswith(")"):
+                    svc_only, sw_part = svc_raw.rsplit("(", 1)
+                    svc_raw = svc_only.strip()
+                    sw_in_parens = sw_part[:-1].strip()
+                if r_proc not in (bin_base, svc_raw, sw_in_parens):
+                    return False
+
+            if r_port:
+                m_prt = re.search(r"\bPORT=(\d+)", s)
+                if not m_prt or m_prt.group(1) != r_port:
+                    return False
+
+            if r_kind == "DOMAIN":
+                m_dom = re.search(r'DOMAIN="([^"]*)"', s)
+                if not m_dom:
+                    return False
+                d_clean = m_dom.group(1).split(" [cert:")[0].split(" (via ")[0].strip().lower().lstrip("*.").strip(".")
+                return d_clean == r_tgt or d_clean.endswith("." + r_tgt)
+
+            m_sd = re.search(r"\(SRC=([^:\s)]+):\d+\s*->\s*DST=([^:\s)]+):(\d+)\)", s)
+            if not m_sd:
+                return False
+            s_ip, d_ip = m_sd.group(1), m_sd.group(2)
+            try:
+                net = ipaddress.ip_network(r_tgt, strict=False)
+                for cand in (d_ip, s_ip):
+                    try:
+                        if ipaddress.ip_address(cand) in net:
+                            return True
+                    except ValueError:
+                        pass
+            except ValueError:
+                return r_tgt in (d_ip.lower(), s_ip.lower())
+            return False
+
+        def _prune_unread_logs_for_rule(rule: dict) -> int:
+            pruned = 0
+            for log_fn in ("unread-alerts.log", "unread-non-us.log"):
+                lp = os.path.join("/var/log/securepc", log_fn)
+                if not os.path.isfile(lp):
+                    continue
+                try:
+                    st_l = os.stat(lp)
+                    with open(lp, "r", encoding="utf-8", errors="replace") as rf:
+                        orig = rf.readlines()
+                    kept = []
+                    for ln in orig:
+                        if _rule_matches_unread_line(rule, ln):
+                            pruned += 1
+                        else:
+                            kept.append(ln)
+                    if len(kept) != len(orig):
+                        tmp_lp = lp + f".tmp-{os.getpid()}"
+                        with open(tmp_lp, "w", encoding="utf-8") as wf:
+                            wf.writelines(kept)
+                        os.chmod(tmp_lp, st_l.st_mode & 0o7777)
+                        os.chown(tmp_lp, st_l.st_uid, st_l.st_gid)
+                        os.replace(tmp_lp, lp)
+                except Exception:
+                    pass
+            return pruned
+
+        rules = _load_ig_rules()
+        if is_unignore:
+            if not ig_args or not ig_args[0].strip():
+                return _out(False, "Missing ignore rule ID or target to unignore.")
+            key = ig_args[0].strip()
+            kept_rules = [r for r in rules if r.get("id") != key and r.get("target", "").lower() != key.lower()]
+            if len(kept_rules) == len(rules):
+                return _out(False, f"Ignore rule '{key}' not found.")
+            _save_ig_rules(kept_rules)
+            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            return _out(True, f"Removed ignore rule ({key}) — normal dashboard alerts restored.")
+
+        # Parse `--ignore <SCOPE> <PROCESS> <TARGET> [NOTE]`
+        if len(ig_args) < 3:
+            return _out(False, "Usage: ignore <PROC_TARGET|DOMAIN|IP> <process|*> <target> [note]")
+        raw_scope = ig_args[0].strip().upper()
+        raw_proc = ig_args[1].strip()
+        raw_target = ig_args[2].strip()
+        raw_note = ig_args[3].strip() if len(ig_args) >= 4 else ""
+
+        if raw_scope not in ("PROC_TARGET", "DOMAIN", "IP"):
+            return _out(False, f"Invalid ignore scope '{raw_scope}'.")
+
+        proc_clean = os.path.basename(raw_proc).strip() if raw_proc not in ("", "*", "—") else "*"
+        if proc_clean and not re.match(r"^(\*|<[A-Za-z0-9._:-]{1,40}>|\[[A-Za-z0-9._:/-]{1,40}\]|[A-Za-z0-9._:@+-]{1,80})$", proc_clean):
+            return _out(False, f"Invalid process name '{proc_clean}'.")
+        if raw_scope == "PROC_TARGET" and proc_clean == "*":
+            return _out(False, "Scope 'Process + Target' requires a specific process name (not '*').")
+        if raw_scope in ("DOMAIN", "IP"):
+            proc_clean = "*"
+
+        # Clean target & extract optional :port
+        t_work = raw_target.split(" [cert:")[0].split(" (via ")[0].strip()
+        if "://" in t_work:
+            t_work = t_work.split("://", 1)[1].split("/", 1)[0]
+        if not t_work or t_work in ("*", "—", "unknown", "private-lan.local"):
+            return _out(False, f"Refusing wildcard or invalid ignore target '{raw_target}'.")
+
+        port_str = ""
+        m_v4p = re.match(r"^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$", t_work)
+        m_domp = re.match(r"^([A-Za-z0-9.-]+):(\d{1,5})$", t_work)
+        if m_v4p:
+            t_work, port_str = m_v4p.group(1), m_v4p.group(2)
+        elif m_domp and not t_work.replace(".", "").isdigit():
+            t_work, port_str = m_domp.group(1), m_domp.group(2)
+        if port_str and not (1 <= int(port_str) <= 65535):
+            return _out(False, f"Invalid port '{port_str}'.")
+
+        target_kind = ""
+        target_norm = ""
+        try:
+            net_obj = ipaddress.ip_network(t_work, strict=False)
+            if net_obj.is_unspecified or net_obj.prefixlen == 0:
+                return _out(False, "Refusing 0.0.0.0/0 or ::/0 wildcard ignore rule.")
+            if (net_obj.version == 4 and net_obj.prefixlen < 24) or (net_obj.version == 6 and net_obj.prefixlen < 64):
+                return _out(False, f"Refusing broad subnet {net_obj} (must be /24..32 for IPv4 or /64..128 for IPv6).")
+            target_kind = "IP"
+            if (net_obj.version == 4 and net_obj.prefixlen == 32) or (net_obj.version == 6 and net_obj.prefixlen == 128):
+                target_norm = str(net_obj.network_address)
+            else:
+                target_norm = str(net_obj)
+        except ValueError:
+            dom = t_work.lower().lstrip("*.").strip(".")
+            if "." not in dom or len(dom) < 3 or not re.match(r"^[a-z0-9.-]{3,253}$", dom):
+                return _out(False, f"Invalid domain or IP address '{raw_target}'.")
+            target_kind = "DOMAIN"
+            target_norm = dom
+
+        if raw_scope == "DOMAIN" and target_kind != "DOMAIN":
+            raw_scope = "IP"
+        elif raw_scope == "IP" and target_kind != "IP":
+            raw_scope = "DOMAIN"
+
+        rule_id = "ign-" + hashlib.sha256(f"{raw_scope}|{proc_clean.lower()}|{target_norm.lower()}|{port_str}".encode("utf-8")).hexdigest()[:12]
+        note_clean = raw_note.replace("\n", " ").strip()[:140] or "Muted repeating background traffic"
+        new_rule = {
+            "id": rule_id,
+            "scope": raw_scope,
+            "process": proc_clean,
+            "target": target_norm,
+            "target_kind": target_kind,
+            "port": port_str,
+            "added": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "note": note_clean,
+        }
+
+        updated_rules = [r for r in rules if r.get("id") != rule_id]
+        updated_rules.insert(0, new_rule)
+        _save_ig_rules(updated_rules)
+        pruned_cnt = _prune_unread_logs_for_rule(new_rule)
+        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        proc_desc = f"{proc_clean} -> " if proc_clean != "*" else ""
+        port_desc = f":{port_str}" if port_str else ""
+        prune_desc = f" (cleared {pruned_cnt} queued unread alert(s))" if pruned_cnt else ""
+        return _out(True, f"Muted alerts for {proc_desc}{target_norm}{port_desc} — firewall enforcement & SQLCipher tracking remain active{prune_desc}.")
+
+    if action in ("allow", "unallow"):  # SECUREPC_WHITELIST_COLS_PATCH_V3
+        import time
+        if not args:
+            return _out(False, "Missing whitelist target.")
+
+        def _remove_entry(path: str, item: str) -> bool:
+            if not os.path.isfile(path):
+                return False
+            norm = item.strip().lower()
+            # Also match IP without /32 or /128
+            alt_norms = {norm}
+            try:
+                n_obj = ipaddress.ip_network(norm, strict=False)
+                alt_norms.add(str(n_obj).lower())
+                if (n_obj.version == 4 and n_obj.prefixlen == 32) or (n_obj.version == 6 and n_obj.prefixlen == 128):
+                    alt_norms.add(str(n_obj.network_address).lower())
+            except ValueError:
+                pass
+            with open(path, "r", encoding="utf-8", errors="replace") as rf:
+                orig_lines = rf.readlines()
+            kept = [ln for ln in orig_lines if ln.split("#", 1)[0].strip().lower() not in alt_norms]
+            if len(kept) != len(orig_lines):
+                with open(path, "w", encoding="utf-8") as wf:
+                    wf.writelines(kept)
+                return True
+            return False
+
+        def _upsert_annotated(path: str, token: str, port_hint: str = "", note_txt: str = "") -> bool:
+            os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+            lines = []
+            found = False
+            ts_now = time.strftime("%Y-%m-%d %H:%M:%S")
+            meta_parts = [f"added={ts_now}"]
+            if port_hint:
+                meta_parts.append(f"port={port_hint}")
+            if note_txt:
+                clean_note = note_txt.replace("\n", " ").replace("|", "/").strip()[:140]
+                if clean_note:
+                    meta_parts.append(f"note={clean_note}")
+            new_ln = f"{token}  # " + " | ".join(meta_parts) + "\n"
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8", errors="replace") as rf:
+                    for ln in rf:
+                        val = ln.split("#", 1)[0].strip()
+                        if val.lower() == token.lower():
+                            found = True
+                            if note_txt and "note=" not in ln:
+                                lines.append(new_ln)
+                            else:
+                                lines.append(ln if ln.endswith("\n") else ln + "\n")
+                        else:
+                            lines.append(ln if ln.endswith("\n") else ln + "\n")
+            if not found:
+                lines.append(new_ln)
+            with open(path, "w", encoding="utf-8") as wf:
+                wf.writelines(lines)
+            return not found
+
+        # Handle removal: either `unallow [KIND] <TARGET>` or `allow --remove [KIND] <TARGET>`
+        is_remove = (action == "unallow") or (args[0].strip() == "--remove")
+        rem_args = args[1:] if (args and args[0].strip() == "--remove") else args
+        if is_remove:
+            if not rem_args:
+                return _out(False, "Missing entry to remove from whitelist.")
+            if len(rem_args) >= 2 and rem_args[0].strip().upper() in ("IP", "DOMAIN", "TEMP", "ALL"):
+                r_kind = rem_args[0].strip().upper()
+                r_target = rem_args[1].strip()
+            else:
+                r_kind = "ALL"
+                r_target = rem_args[0].strip()
+
+            removed_any = False
+            if r_kind in ("IP", "ALL"):
+                if _remove_entry(os.path.join(CONF_DIR, "allowlist-ips.txt"), r_target):
+                    removed_any = True
+            if r_kind in ("DOMAIN", "ALL"):
+                clean_d = r_target.lower().lstrip("*.").strip(".")
+                if _remove_entry(os.path.join(CONF_DIR, "allowlist-domains.txt"), clean_d):
+                    removed_any = True
+            if r_kind in ("TEMP", "ALL"):
+                try:
+                    t_net = ipaddress.ip_network(r_target, strict=False)
+                    t_set = "temp_allow_v6" if t_net.version == 6 else "temp_allow_v4"
+                    subprocess.run(["nft", "delete", "element", "inet", "securepc", t_set, "{", str(t_net), "}"], capture_output=True, timeout=4)
+                    subprocess.run(["nft", "delete", "element", "inet", "securepc", t_set, "{", str(t_net.network_address), "}"], capture_output=True, timeout=4)
+                    removed_any = True
+                except ValueError:
+                    pass
+
+            _reload_fw()
+            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            if removed_any:
+                return _out(True, f"Removed '{r_target}' from SecurePC whitelist and updated kernel firewall.")
+            return _out(False, f"Entry '{r_target}' was not found in the active whitelist.")
+
+        # Handle addition: supports IP, CIDR, IP:Port, [IPv6]:Port, Domain, and 'domain (via IP)'
+        raw_target = args[0].strip()
+        user_note = args[1].strip() if len(args) > 1 else ""
+        note_effective = user_note or raw_target
+
+        via_ip_str = ""
+        m_via = re.search(r"\(via\s+([^)\s]+)\)", raw_target, flags=re.IGNORECASE)
+        if m_via:
+            via_ip_str = m_via.group(1).strip()
+
+        base_tok = raw_target.split(" [cert:")[0].split(" (via ")[0].strip()
+        port_str = ""
+
+        # Check [IPv6]:port or IPv4:port or Domain:port
+        m_v6p = re.match(r"^\[([0-9a-fA-F:]+)\]:(\d{1,5})$", base_tok)
+        m_hp = re.match(r"^([^:\s]+):(\d{1,5})$", base_tok)
+        if m_v6p:
+            base_tok, port_str = m_v6p.group(1), m_v6p.group(2)
+        elif m_hp:
+            base_tok, port_str = m_hp.group(1), m_hp.group(2)
+
+        added_msgs = []
+
+        def _allow_single_ip(ip_candidate: str, p_hint: str, n_txt: str) -> tuple[bool, str]:
+             net = ipaddress.ip_network(ip_candidate, strict=False)
+             ok_net, net_err = _validate_safe_allow_net(net)
+             if not ok_net:
+                 return False, net_err
+             _upsert_annotated(os.path.join(CONF_DIR, "allowlist-ips.txt"), str(net), port_hint=p_hint, note_txt=n_txt)
+             _remove_entry(os.path.join(CONF_DIR, "blocklist-ips.txt"), str(net))
+             dyn_set = "dyn_blk_v6" if net.version == 6 else "dyn_blk_v4"
+             subprocess.run(["nft", "delete", "element", "inet", "securepc", dyn_set, "{", str(net.network_address), "}"], capture_output=True, timeout=4)
+             return True, str(net)
+
+        if via_ip_str:
+            m_vp = re.match(r"^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$", via_ip_str)
+            vip = m_vp.group(1) if m_vp else via_ip_str
+            try:
+                ok_v, msg_v = _allow_single_ip(vip, port_str, note_effective)
+                if ok_v:
+                    added_msgs.append(f"IP {msg_v}")
+            except ValueError:
+                pass
+
+        try:
+            ok_ip, msg_ip = _allow_single_ip(base_tok, port_str, note_effective)
+            if not ok_ip:
+                return _out(False, msg_ip)
+            added_msgs.append(f"IP/CIDR {msg_ip}")
+        except ValueError:
+            dom = base_tok.lower().lstrip("*.").strip(".")
+            if "://" in dom:
+                dom = dom.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
+            if "." not in dom or not re.match(r"^[a-z0-9.-]{2,253}$", dom):
+                return _out(False, f"Invalid IP/CIDR or domain: {raw_target}")
+            _upsert_annotated(os.path.join(CONF_DIR, "allowlist-domains.txt"), dom, port_hint=port_str, note_txt=note_effective)
+            _remove_entry(os.path.join(CONF_DIR, "blocklist-domains.txt"), dom)
+            added_msgs.append(f"Domain '{dom}'")
+
+            # Resolve A/AAAA (plus 0..3.<pool> if pool.ntp.org) so static kernel sets bypass immediately
+            hosts_to_resolve = [dom]
+            if dom.endswith("pool.ntp.org") and not dom[0].isdigit():
+                hosts_to_resolve.extend([f"{i}.{dom}" for i in range(4)])
+            resolved_cnt = 0
+            seen_ips = set()
+            for h_q in hosts_to_resolve:
+                try:
+                    for _fam, _, _, _, sockaddr in socket.getaddrinfo(h_q, None):
+                        ip_s = sockaddr[0]
+                        if ip_s in seen_ips:
+                            continue
+                        seen_ips.add(ip_s)
+                        ip_o = ipaddress.ip_address(ip_s)
+                        if ip_o.is_global:
+                            cidr_s = f"{ip_s}/128" if ip_o.version == 6 else f"{ip_s}/32"
+                            _upsert_annotated(os.path.join(CONF_DIR, "allowlist-ips.txt"), cidr_s, port_hint="", note_txt=f"Auto-resolved for {dom}")
+                            dyn_set = "dyn_blk_v6" if ip_o.version == 6 else "dyn_blk_v4"
+                            subprocess.run(["nft", "delete", "element", "inet", "securepc", dyn_set, "{", ip_s, "}"], capture_output=True, timeout=3)
+                            resolved_cnt += 1
+                except Exception:
+                    pass
+            if resolved_cnt:
+                added_msgs.append(f"{resolved_cnt} resolved endpoint IP(s)")
+
         _reload_fw()
-        return _out(True, f"Allowed IP/CIDR {net} permanently.")
+        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        return _out(True, "Whitelisted: " + ", ".join(added_msgs))
 
     if action == "allow-temp":
         if not args:

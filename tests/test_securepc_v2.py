@@ -484,6 +484,127 @@ class TestSecurePCv2(unittest.TestCase):
                 ipc.stop()
                 db.close()
 
+    def test_08_v230_whitelist_ignored_idle_applogs_and_access_engine(self):
+        import importlib.util
+
+        with tempfile.TemporaryDirectory() as td:
+            conf_dir = os.path.join(td, "etc")
+            log_dir = os.path.join(td, "logs")
+            lib_dir = os.path.join(td, "varlib")
+            os.makedirs(conf_dir, exist_ok=True)
+            os.makedirs(log_dir, exist_ok=True)
+            os.makedirs(lib_dir, exist_ok=True)
+
+            # Seed whitelist, ignore rules (including <idle> fallback test), and log policy
+            with open(os.path.join(conf_dir, "allowlist-ips.txt"), "w", encoding="utf-8") as fh:
+                fh.write("198.51.100.44/32  # added=2026-12-10 11:45:00 | port=80 | note=apt-mirror\n")
+            with open(os.path.join(conf_dir, "allowlist-domains.txt"), "w", encoding="utf-8") as fh:
+                fh.write("debian.pool.ntp.org  # added=2026-12-10 11:45:00 | note=ntp-pool\n")
+            with open(os.path.join(conf_dir, "ignore-rules.json"), "w", encoding="utf-8") as fh:
+                json.dump([
+                    {
+                        "id": "ign-test00001",
+                        "scope": "PROC_TARGET",
+                        "process": "obsidian",
+                        "target": "releases.obsidian.md",
+                        "target_kind": "DOMAIN",
+                        "port": "",
+                        "added": "2026-12-10 12:15:00",
+                        "note": "Muted repeating update check",
+                    }
+                ], fh)
+            with open(os.path.join(conf_dir, "log-policy.json"), "w", encoding="utf-8") as fh:
+                json.dump({"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True}, fh)
+            with open(os.path.join(log_dir, "securepc-app.log"), "w", encoding="utf-8") as fh:
+                fh.write("2026-12-10T12:00:00Z [INFO] [monitor] SecurePC v2.3.0 daemon started\n")
+
+            # 1. Verify <idle> kernel ftrace fallback in securepc-monitor.py match_ignore_rule
+            spec_m = importlib.util.spec_from_file_location("spc_mon_mod", os.path.join(BIN_DIR, "securepc-monitor.py"))
+            mon_mod = importlib.util.module_from_spec(spec_m)
+            spec_m.loader.exec_module(mon_mod)
+            self.assertTrue(mon_mod.is_kernel_or_irq_comm("<idle>"))
+            self.assertTrue(mon_mod.is_kernel_or_irq_comm("[kworker/0:1]"))
+            self.assertFalse(mon_mod.is_kernel_or_irq_comm("obsidian"))
+
+            # 2. Verify IPC Whitelist, Ignore inventory, UI Prefs persistence & Software Logs path-traversal protection
+            vault = SecurePCPQCVault(os.path.join(td, "keys"))
+            vault.ensure_initialized()
+            db = SecurePCForensicDB(os.path.join(td, "events.db"), vault=vault)
+            db.insert_event({
+                "direction": "OUTBOUND",
+                "scope": "PUBLIC",
+                "verdict": "FLAGGED",
+                "category": "FVEY-ALLY-CA",
+                "country_cc": "CA",
+                "country_label": "CA (Canada)",
+                "proto": "TCP",
+                "src_ip": "192.168.1.42",
+                "src_port": 51234,
+                "dst_ip": "203.0.113.55",
+                "dst_port": 443,
+                "domain": "releases.obsidian.md",
+                "pid": 0,
+                "service": "kernel",
+                "software": "<idle>",
+                "binary": "",
+            })
+            ipc = SecurePCIPCServer(
+                sock_path=os.path.join(td, "control.sock"),
+                db=db,
+                vault=vault,
+                lists_dir=os.path.join(REPO_ROOT, "lists"),
+                conf_dir=conf_dir,
+                unread_log_path=os.path.join(log_dir, "unread-alerts.log"),
+                unread_non_us_path=os.path.join(log_dir, "unread-non-us.log"),
+                version="2.3.0",
+            )
+            ipc._ui_prefs_dir = os.path.join(lib_dir, "ui_prefs")
+            ipc._ack_state_path = os.path.join(lib_dir, "last_ack_state.json")
+            pol_res = ipc._dispatch("policy_files", {}, caller_uid=1000)
+            self.assertTrue(pol_res["ok"])
+            self.assertEqual(len(pol_res["data"]["whitelist_entries"]), 2)
+            self.assertEqual(len(pol_res["data"]["ignore_rules"]), 1)
+            ig_ev = ipc._dispatch("events", {"ignored_mode": "ONLY"}, caller_uid=1000)
+            self.assertTrue(ig_ev["ok"])
+            self.assertGreaterEqual(len(ig_ev["data"]["events"]), 1)
+
+            # UI column order persistence
+            save_pref = ipc._dispatch("system_twin", {"ui_prefs_op": "set", "payload": json.dumps({"columns": {"whitelistTable": ["kind", "entry", "notes", "added"]}})}, caller_uid=1000)
+            self.assertTrue(save_pref["ok"])
+            load_pref = ipc._dispatch("system_twin", {"ui_prefs_op": "get"}, caller_uid=1000)
+            self.assertEqual(load_pref["data"]["columns"]["whitelistTable"][0], "kind")
+
+            # Software Logs inventory & path-traversal block
+            inv_logs = ipc._dispatch("system_twin", {"app_logs_op": "inventory"}, caller_uid=1000)
+            self.assertTrue(inv_logs["ok"])
+            self.assertEqual(inv_logs["data"]["policy"]["retention_days"], 90)
+            bad_tail = ipc._dispatch("system_twin", {"app_logs_op": "tail", "file": "../../etc/passwd"}, caller_uid=1000)
+            self.assertFalse(bad_tail["ok"])
+
+            # 3. Verify Multi-Engine Access Analytics Sidecar (4-Tier Topology + Timeline + Summary)
+            import time
+            spec_ae = importlib.util.spec_from_file_location("spc_ae_mod", os.path.join(BIN_DIR, "securepc-access-engine.py"))
+            ae_mod = importlib.util.module_from_spec(spec_ae)
+            spec_ae.loader.exec_module(ae_mod)
+            ae_mod.AUTH_LOG_GLOB = os.path.join(log_dir, "auth.log*")
+            ae_mod.XRDP_LOG_GLOB = ""
+            ts_recent = time.strftime("%Y-%m-%dT%H:%M:%S.000000+00:00", time.gmtime(time.time() - 120))
+            with open(os.path.join(log_dir, "auth.log"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    f"{ts_recent} host sshd[1200]: Accepted publickey for operator from 198.51.100.24 port 54321 ssh2\n"
+                    f"{ts_recent} host sudo: operator : TTY=pts/0 ; PWD=/home/operator ; USER=root ; COMMAND=/usr/local/bin/securepc status\n"
+                    f"{ts_recent} host sshd[1209]: Failed password for invalid user admin from 203.0.113.99 port 44112 ssh2\n"
+                )
+            coord = ae_mod.AccessAnalyticsCoordinator(db_path=os.path.join(lib_dir, "access_analytics.db"), sock_path=os.path.join(td, "access.sock"))
+            coord.ingest.enable_journal_backfill = False
+            coord.ingest.run_incremental_sync()
+            q_data = coord.query_analytics({"preset": "30d", "vector": "ALL", "limit": 50})
+            self.assertGreaterEqual(q_data["kpis"]["total_logins"], 1)
+            self.assertGreaterEqual(q_data["kpis"]["escalations"], 1)
+            self.assertGreaterEqual(q_data["kpis"]["failed_events"], 1)
+            self.assertGreaterEqual(len(q_data["topology"]["nodes"]), 4)
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

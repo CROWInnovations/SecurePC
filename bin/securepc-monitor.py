@@ -120,6 +120,7 @@ NON_US_SUMMARY_VAR = os.path.join(LOG_DIR_VAR, "non-us-summary.txt")
 UNREAD_NON_US_VAR = os.path.join(LOG_DIR_VAR, "unread-non-us.log")
 BLOCKED_LOG_VAR = os.path.join(LOG_DIR_VAR, "blocked-alerts.log")
 UNREAD_LOG_VAR = os.path.join(LOG_DIR_VAR, "unread-alerts.log")
+APP_LOG_VAR = os.path.join(LOG_DIR_VAR, "securepc-app.log")  # SECUREPC_APP_LOGS_IDLE_PATCH_V8
 
 PROTO_MAP = {
     "1": "ICMP",
@@ -145,7 +146,9 @@ daemon_cfg = {
     "ENABLE_OPENSSL_PROBES": True,
 }
 custom_blocked_domains: set[str] = set()
+custom_allowed_domains: set[str] = set()  # SECUREPC_BLOCKS_ALLOW_PATCH_V2
 custom_allowed_nets: list = []
+custom_ignore_rules: list[dict] = []  # SECUREPC_IGNORED_TAB_PATCH_V4
 
 # Worldwide GeoIP + OpenSSL Certificate Inspector singletons
 geo_db = GeoIPDatabase(lists_dir=LISTS_DIR)
@@ -260,12 +263,101 @@ def load_daemon_policy_config():
             except Exception:
                 pass
 
+    allow_doms: set[str] = set()
+    allow_dom_file = os.path.join(CONF_DIR, "allowlist-domains.txt")
+    if os.path.isfile(allow_dom_file):
+        try:
+            with open(allow_dom_file, "r", encoding="utf-8", errors="replace") as adf:
+                for raw in adf:
+                    tok = raw.split("#", 1)[0].strip().lower().lstrip("*.").strip(".")
+                    if "." in tok and len(tok) >= 3:
+                        allow_doms.add(tok)
+        except Exception:
+            pass
+
+    ign_rules: list[dict] = []
+    ign_file = os.path.join(CONF_DIR, "ignore-rules.json")
+    if os.path.isfile(ign_file):
+        try:
+            with open(ign_file, "r", encoding="utf-8", errors="replace") as igf:
+                raw_ig = json.load(igf)
+            if isinstance(raw_ig, list):
+                for item in raw_ig:
+                    if isinstance(item, dict) and item.get("id") and item.get("target"):
+                        r_copy = dict(item)
+                        if str(r_copy.get("target_kind", "")).upper() == "IP":
+                            try:
+                                r_copy["_net"] = ipaddress.ip_network(str(r_copy["target"]), strict=False)
+                            except ValueError:
+                                r_copy["_net"] = None
+                        ign_rules.append(r_copy)
+        except Exception:
+            pass
+
     with policy_lock:
         daemon_cfg.update(new_cfg)
         custom_blocked_domains.clear()
         custom_blocked_domains.update(doms)
+        custom_allowed_domains.clear()
+        custom_allowed_domains.update(allow_doms)
         custom_allowed_nets.clear()
         custom_allowed_nets.extend(allow_nets)
+        custom_ignore_rules.clear()
+        custom_ignore_rules.extend(ign_rules)
+
+
+def match_ignore_rule(
+    software: str,
+    service: str,
+    binary: str,
+    src_ip: str,
+    dst_ip: str,
+    dst_port: str,
+    domain: str,
+    is_inbound: bool = False,
+) -> str:
+    with policy_lock:
+        rules = list(custom_ignore_rules)
+    if not rules:
+        return ""
+    sw_l = (software or "").strip().lower()
+    svc_l = (service or "").strip().lower()
+    bin_l = os.path.basename(binary or "").strip().lower()
+    dom_l = (domain or "").split(" [cert:")[0].split(" (via ")[0].strip().lower().lstrip("*.").strip(".")
+    prt_s = str(dst_port or "").strip()
+    peer_ip = src_ip if is_inbound else dst_ip
+
+    is_orphan_idle = sw_l in ("<idle>", "idle", "netstack", "kernel", "kernel.net", "unknown", "")
+    for r in rules:
+        r_proc = str(r.get("process", "*")).strip().lower()
+        r_kind = str(r.get("target_kind", "")).strip().upper()
+        if r_proc and r_proc != "*":
+            if r_proc not in (sw_l, svc_l, bin_l):
+                # Allow domain-specific PROC_TARGET rules to also mute unattributed closing/idle kernel packets for that domain
+                if not (is_orphan_idle and r_kind == "DOMAIN" and dom_l):
+                    continue
+        r_port = str(r.get("port", "")).strip()
+        if r_port and r_port != prt_s:
+            continue
+        r_kind = str(r.get("target_kind", "")).strip().upper()
+        r_tgt = str(r.get("target", "")).strip().lower()
+        if r_kind == "DOMAIN":
+            if dom_l and (dom_l == r_tgt or dom_l.endswith("." + r_tgt)):
+                return str(r.get("id", ""))
+        else:
+            net_o = r.get("_net")
+            if net_o is not None:
+                for ip_cand in (peer_ip, dst_ip, src_ip):
+                    if not ip_cand:
+                        continue
+                    try:
+                        if ipaddress.ip_address(ip_cand) in net_o:
+                            return str(r.get("id", ""))
+                    except ValueError:
+                        pass
+            elif r_tgt and r_tgt in (peer_ip.lower(), dst_ip.lower()):
+                return str(r.get("id", ""))
+    return ""
 
 
 def is_custom_allowed_ip(ip_str: str) -> bool:
@@ -292,7 +384,20 @@ def kill_socket_dst(dst_ip: str):
         pass
 
 
+def is_custom_allowed_domain(hostname: str) -> bool:
+    h = (hostname or "").split(" [cert:")[0].split(" (via ")[0].strip().lower().strip(".")
+    if not h or "." not in h:
+        return False
+    with policy_lock:
+        adoms = set(custom_allowed_domains)
+    if not adoms:
+        return False
+    return any(h == d or h.endswith("." + d) for d in adoms)
+
+
 def check_domain_blocked(hostname: str) -> tuple[bool, str]:
+    if is_custom_allowed_domain(hostname):
+        return False, ""
     with policy_lock:
         block_doh = daemon_cfg["BLOCK_DOH_DOT"]
         custom_set = set(custom_blocked_domains)
@@ -321,7 +426,7 @@ def add_dynamic_block_ip(dst_ip: str, timeout_s: int = 3600):
         ip_obj = ipaddress.ip_address(dst_ip)
     except ValueError:
         return
-    if not is_public_internet_ip(dst_ip):
+    if not is_public_internet_ip(dst_ip) or is_custom_allowed_ip(dst_ip):
         return
 
     backend = get_active_firewall_backend()
@@ -367,9 +472,10 @@ def add_dynamic_block_ip(dst_ip: str, timeout_s: int = 3600):
 def is_kernel_or_irq_comm(comm: str) -> bool:
     if not comm:
         return False
-    if comm.startswith(("irq/", "swapper", "ksoftirqd", "kworker/", "napi/", "rcu_", "migration/")):
+    c = comm.strip().strip("[]")
+    if comm in ("<idle>", "idle", "<...>") or c in ("<idle>", "idle", "<...>") or c.startswith(("<idle>", "irq/", "swapper", "ksoftirqd", "kworker/", "napi/", "rcu_", "migration/")):
         return True
-    if re.match(r"^\d+-[a-zA-Z0-9_:-]+", comm):
+    if re.match(r"^\d+-[a-zA-Z0-9_:-]+", c):
         return True
     return False
 
@@ -1006,7 +1112,7 @@ def record_non_us_traffic(
     }
     write_audit_log(NON_US_JSONL_VAR, json.dumps(json_obj))
 
-    if not is_blocked:
+    if not is_blocked and not match_ignore_rule(software, service, exe, src_ip, dst_ip, str(dst_port), best_domain, False):
         flag_key = (eff_cc, dst_ip, str(dst_port), best_domain, service, software)
         last_flag_ts = seen_unread_non_us.get(flag_key, 0.0)
         if now - last_flag_ts > 3600.0 or not os.path.exists(UNREAD_NON_US_VAR) or os.path.getsize(UNREAD_NON_US_VAR) == 0:
@@ -1103,8 +1209,11 @@ def process_enriched_event(ev: dict):
     country_short = f"{eff_cc} ({eff_country})" if (eval_res["is_public"] or eval_res["is_non_us"]) else "LAN"
 
     # Dynamic OpenSSL Certificate / Custom Domain Block Enforcement (IPv4 & IPv6):
+    _is_explicitly_allowed = is_custom_allowed_ip(dst_ip) or is_custom_allowed_domain(clean_hostname_token(domain))
+    if _is_explicitly_allowed:
+        eval_res["is_non_us"] = False
     custom_dom_hit, custom_cat = check_domain_blocked(clean_hostname_token(domain))
-    if status != "BLOCKED" and eval_res["is_public"] and (eval_res["is_blocked_region"] or custom_dom_hit) and str(dst_port) not in ("53", "853", "5353"):
+    if not _is_explicitly_allowed and status != "BLOCKED" and eval_res["is_public"] and (eval_res["is_blocked_region"] or custom_dom_hit) and str(dst_port) not in ("53", "853", "5353"):
         add_dynamic_block_ip(dst_ip, timeout_s=3600)
         status = "BLOCKED"
         category = custom_cat if custom_dom_hit else f"CERT-{eff_cc}"
@@ -1134,7 +1243,8 @@ def process_enriched_event(ev: dict):
                 f"BINARY={exe} CMD=\"{cmdline}\""
             )
             write_audit_log(BLOCKED_LOG_VAR, alert_line)
-            write_audit_log(UNREAD_LOG_VAR, alert_line)
+            if not match_ignore_rule(comm, service, exe, src_ip, dst_ip, dst_port, domain, is_inbound_event):
+                write_audit_log(UNREAD_LOG_VAR, alert_line)
             try:
                 subprocess.run(
                     ["logger", "-p", "security.warn", "-t", "SECUREPC-FIREWALL", alert_line],
@@ -1218,8 +1328,14 @@ def process_enriched_event(ev: dict):
         if ev_scope != "LOOPBACK" or ev_verdict == "BLOCKED":
             if forensic_db is not None:
                 db_record["id"] = forensic_db.insert_event(db_record)
-            if ipc_server is not None:
-                ipc_server.publish_event(db_record)
+            if ipc_server is not None:  # SECUREPC_LIVE_SCANNER_PATCH_V5
+                _ig_id = match_ignore_rule(ev_sw, service, exe, src_ip, dst_ip, dst_port, domain, is_inbound_event)
+                if _ig_id:
+                    _pub_rec = dict(db_record)
+                    _pub_rec["ignored_rule_id"] = _ig_id
+                    ipc_server.publish_event(_pub_rec)
+                else:
+                    ipc_server.publish_event(db_record)
     except Exception:
         pass
 
@@ -1823,7 +1939,30 @@ def nfqueue_dpi_worker():
                                         live_sni_map[(dst_ip, str(dport))] = (inspected_host, now)
                                         live_sni_ip_map[dst_ip] = (inspected_host, now)
 
-                        if verdict == NF_ACCEPT and inspected_host:
+                        if verdict == NF_ACCEPT and inspected_host and is_custom_allowed_domain(inspected_host):  # SECUREPC_WHITELIST_COLS_PATCH_V3
+                            if dport in (53, 5353):
+                                ck_dom = ("wl_dns", inspected_host)
+                                if now - float(nfq_block_cooldown.get(ck_dom) or 0.0) >= 120.0:
+                                    nfq_block_cooldown[ck_dom] = now
+                                    def _preallow_dns_host(h_name: str) -> None:
+                                        try:
+                                            for _f, _, _, _, sa in socket.getaddrinfo(h_name, None):
+                                                ip_r = sa[0]
+                                                ip_ro = ipaddress.ip_address(ip_r)
+                                                if ip_ro.is_global and not is_custom_allowed_ip(ip_r):
+                                                    ts_n = "temp_allow_v6" if ip_ro.version == 6 else "temp_allow_v4"
+                                                    subprocess.run(["nft", "add", "element", "inet", "securepc", ts_n, "{", ip_r, "timeout", "60m", "}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                                        except Exception:
+                                            pass
+                                    threading.Thread(target=_preallow_dns_host, args=(inspected_host,), daemon=True).start()
+                            elif is_public_internet_ip(dst_ip):
+                                try:
+                                    ip_o = ipaddress.ip_address(dst_ip)
+                                    tset = "temp_allow_v6" if ip_o.version == 6 else "temp_allow_v4"
+                                    subprocess.Popen(["nft", "add", "element", "inet", "securepc", tset, "{", dst_ip, "timeout", "60m", "}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                except Exception:
+                                    pass
+                        if verdict == NF_ACCEPT and inspected_host and not is_custom_allowed_ip(dst_ip):
                             is_blk, blk_cat = check_domain_blocked(inspected_host)
                             if is_blk:
                                 verdict = NF_DROP
@@ -2650,6 +2789,7 @@ def main():
         "unread-non-us.log",
         "blocked-alerts.log",
         "unread-alerts.log",
+        "securepc-app.log",
     ]
     for fname in filenames:
         p = os.path.join(LOG_DIR_VAR, fname)
@@ -2661,6 +2801,11 @@ def main():
         except Exception:
             pass
 
+    write_audit_log(
+        APP_LOG_VAR,
+        f"[{datetime.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}] [INFO] [securepc-monitor] "
+        f"Daemon started (PID={MY_PID}, backend={get_active_firewall_backend()}, allow_domains={len(custom_allowed_domains)}, ignore_rules={len(custom_ignore_rules)})",
+    )
     flush_outbound_summary()
     flush_private_lan_summary()
     flush_non_us_summary()

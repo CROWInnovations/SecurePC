@@ -190,7 +190,7 @@ fi
 echo "==> [2/8] Installing hardened root-owned runtime (/usr/local/lib/securepc) & config (/etc/securepc)..."
 install -d -o root -g root -m 0755 "${INSTALL_ROOT}" "${DEST_BIN_DIR}" "${DEST_WEB_DIR}" "${CONF_DIR}" "${VAR_LIB_DIR}" "${DEST_LISTS_DIR}"
 install -d -o root -g root -m 0750 "${DEST_RULES_DIR}"
-install -d -o root -g root -m 0700 "${DEST_KEYS_DIR}" "${VAR_LIB_DIR}/hardening" "${VAR_LIB_DIR}/hardening/snapshots" "${VAR_LIB_DIR}/hardening/quarantine"
+install -d -o root -g root -m 0700 "${DEST_KEYS_DIR}" "${VAR_LIB_DIR}/hardening" "${VAR_LIB_DIR}/hardening/snapshots" "${VAR_LIB_DIR}/hardening/quarantine" "${VAR_LIB_DIR}/ui_prefs"
 
 # Install runtime executables & libraries owned strictly by root:root (eliminates /home LPE risk)
 for f in \
@@ -219,6 +219,7 @@ for f in \
     securepc-admin-helper \
     securepc-lookup.py \
     securepc-update.py \
+    securepc-access-engine.py \
     securepc-monitor.py; do
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
@@ -266,7 +267,7 @@ if [ -d /usr/sbin ]; then
 fi
 
 # Install default config files without clobbering existing admin customizations
-for cf in securepc.conf allowlist-ips.txt blocklist-ips.txt blocklist-domains.txt; do
+for cf in securepc.conf allowlist-ips.txt allowlist-domains.txt blocklist-ips.txt blocklist-domains.txt ignore-rules.json log-policy.json; do
     if [ ! -f "${CONF_DIR}/${cf}" ]; then
         install -o root -g root -m 0644 "${SRC_ETC_DIR}/${cf}" "${CONF_DIR}/${cf}"
     fi
@@ -290,7 +291,7 @@ if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*DEFAULT_DROP_I
 # 0 = only drop hard-blocked threat regions).
 DEFAULT_DROP_INBOUND="1"
 ALLOW_LAN_INBOUND="1"
-INBOUND_LAN_TCP_PORTS="22,80,443"
+INBOUND_LAN_TCP_PORTS="22,80,443,3389"
 INBOUND_LAN_UDP_PORTS="443"
 INBOUND_PUBLIC_TCP_PORTS=""
 INBOUND_PUBLIC_UDP_PORTS=""
@@ -366,7 +367,8 @@ for lf in \
     private-lan.log private-lan.jsonl private-lan-summary.txt \
     non-us-traffic.log non-us-traffic.jsonl non-us-summary.txt unread-non-us.log \
     blocked-alerts.log unread-alerts.log \
-    iptables-blocked.log iptables-outbound.log; do
+    iptables-blocked.log iptables-outbound.log \
+    securepc-app.log; do
     touch "${VAR_LOG_DIR}/${lf}"
     chown "root:${LOG_GROUP}" "${VAR_LOG_DIR}/${lf}"
     chmod 0640 "${VAR_LOG_DIR}/${lf}"
@@ -401,16 +403,34 @@ EOF
 fi
 
 if [ -d /etc/logrotate.d ]; then
+    _LR_MAX_MB="50"
+    _LR_RET_DAYS="90"
+    _LR_ROT="14"
+    _LR_COMP="1"
+    if [ -f "${CONF_DIR}/log-policy.json" ]; then
+        eval "$(/usr/bin/python3 -I -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(f"_LR_MAX_MB={int(d.get(\"max_size_mb\", 50))}")
+    print(f"_LR_RET_DAYS={int(d.get(\"retention_days\", 90))}")
+    print(f"_LR_ROT={int(d.get(\"max_rotations\", 14))}")
+    print(f"_LR_COMP={1 if d.get(\"compress\", True) else 0}")
+except Exception:
+    pass
+' "${CONF_DIR}/log-policy.json" 2>/dev/null)"
+    fi
     cat <<EOF > /etc/logrotate.d/securepc
+# Managed by SecurePC Software Log Policy (Default: 50 MB max size, 90-day retention)
 /var/log/securepc/*.log /var/log/securepc/*.jsonl {
-    weekly
-    rotate 8
-    maxsize 50M
+    daily
+    maxsize ${_LR_MAX_MB}M
+    maxage ${_LR_RET_DAYS}
+    rotate ${_LR_ROT}
+$( [ "${_LR_COMP}" = "1" ] && printf "    compress\n    delaycompress\n" || true )
+    copytruncate
     missingok
     notifempty
-    compress
-    delaycompress
-    copytruncate
     create 0640 root ${LOG_GROUP}
 }
 EOF
@@ -538,21 +558,40 @@ OOMScoreAdjust=-500
 WantedBy=multi-user.target
 EOF
 
-    if [ -d /etc/logrotate.d ]; then
-        cat <<'EOF' > /etc/logrotate.d/securepc
-/var/log/securepc/*.log /var/log/securepc/*.jsonl {
-    size 25M
-    rotate 4
-    compress
-    delaycompress
-    copytruncate
-    missingok
-    notifempty
-    create 0640 root securepc
-}
+    cat <<EOF > /etc/systemd/system/securepc-access-engine.service
+[Unit]
+Description=SecurePC Multi-Engine Access Topology & Authentication Analytics Sidecar
+After=local-fs.target securepc-monitor.service
+Wants=securepc-monitor.service
+
+[Service]
+Type=simple
+User=root
+RuntimeDirectory=securepc
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I -u ${DEST_BIN_DIR}/securepc-access-engine.py
+Restart=always
+RestartSec=4
+Nice=15
+CPUSchedulingPolicy=batch
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=15%
+MemoryHigh=96M
+MemoryMax=128M
+TasksMax=32
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+ReadWritePaths=/var/lib/securepc /var/log/securepc /run/securepc
+
+[Install]
+WantedBy=multi-user.target
 EOF
-        chmod 0644 /etc/logrotate.d/securepc
-    fi
 
     cat <<EOF > /etc/systemd/system/securepc-geoip-update.service
 [Unit]
@@ -584,11 +623,12 @@ EOF
     chmod 0644 \
         /etc/systemd/system/securepc-firewall.service \
         /etc/systemd/system/securepc-monitor.service \
+        /etc/systemd/system/securepc-access-engine.service \
         /etc/systemd/system/securepc-geoip-update.service \
         /etc/systemd/system/securepc-geoip-update.timer
 
     systemctl daemon-reload
-    systemctl enable securepc-firewall.service securepc-monitor.service securepc-geoip-update.timer
+    systemctl enable securepc-firewall.service securepc-monitor.service securepc-access-engine.service securepc-geoip-update.timer
 fi
 
 echo "==> [8/8] Activating SecurePC firewall profile, starting daemon & verifying installation..."
@@ -596,6 +636,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     "${DEST_BIN_DIR}/enable-securepc-firewall.sh"
     systemctl start securepc-firewall.service
     systemctl restart securepc-monitor.service
+    systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
     _w=0
     while [ "${_w}" -lt 30 ]; do

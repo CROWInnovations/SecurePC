@@ -6,6 +6,30 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.0] - 2026-12-10
+
+### Added
+- **Isolated Multi-Engine Access Analytics & Privilege Topology Sidecar (`bin/securepc-access-engine.py`, `securepc-access-engine.service`, `web/*`)**:
+  - Added a dedicated, resource-capped, zero-network analytics sidecar (`Nice=15`, `CPUSchedulingPolicy=batch`, `IOSchedulingClass=best-effort`, `CPUQuota=15%`, `MemoryMax=128M`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `IPAddressDeny=any`) communicating over `/run/securepc/access.sock` so historical and live authentication analytics put zero CPU, memory, or network load on `securepc-monitor.py`.
+  - Built 5 decoupled micro-engines (**Incremental Ingest**, **Live Session Probe**, **4-Tier Topology Flow Graph**, **Hourly/Daily Timeline Activity**, and **Source IP & Account Attribution Matrix**) parsing OpenSSH (`22`), XRDP (`3389`), Physical/BMC Console (`login`/`lightdm`), `su`, and `sudo` activity with byte-offset delta cursors.
+  - Added the **`Access Logging`** console tab (`#access`) featuring an interactive 4-tier **Access Topology & Privilege Flow Graph** (zoom/pan, click-node path isolation, SVG export), `Today`/`24h`/`7d`/`30d`/`90d` presets + custom `From`/`To` Date-Time pickers, click-day-to-zoom-24h **Session Timelines**, **Source IP & Account Privilege** horizontal stacked bars, and toggleable Master IP Summary & Chronological Event Ledger tables.
+- **Dedicated `Whitelist` Tab & First-Class Domain / `IP:Port` Allowlisting (`bin/securepc-admin-helper`, `bin/securepc-monitor.py`, `bin/securepc_ipc.py`, `etc/allowlist-domains.txt`, `bin/securepc`)**:
+  - Added `/etc/securepc/allowlist-domains.txt` (`Exact + *.domain` NFQUEUE DNS/SNI/HTTP & Non-US GeoIP bypass), 1-click **`Allow`** buttons on blocked/flagged rows, endpoint IP auto-resolution, and the **`Whitelist`** tab (`#whitelist`) with add, search, copy, and 1-click **`Remove`** (`sudo securepc allow` / `sudo securepc unallow`).
+- **Smart Alert Suppression (`Ignored` Tab & 1-Click `Ignore` Engine, `etc/ignore-rules.json`)**:
+  - Added scoped alert-suppression rules (`Process + Target`, `Domain`, `IP / IP:Port`) via `sudo securepc ignore` / `unignore` and 1-click **`Ignore`** buttons across Live Connections and Blocked tabs—muting repeating unread badges and hiding noisy background update checks by default while keeping **100% of `nftables` enforcement and `ML-DSA-87` SQLCipher `events.db` logging active**.
+  - Added kernel/IRQ `<idle>` fallback attribution so asynchronous TCP RST/FIN packets logged under `<idle>` cleanly match `Process + Target` domain ignore rules and auto-default to `Domain` scope in the Ignore modal when no userspace process owns the socket.
+- **Universal Sortable & Reboot-Persistent Movable Columns (`web/app.js`, `web/styles.css`, `bin/securepc_ipc.py`)**:
+  - Enabled click-to-sort and drag-and-drop (`⠿` handle + `◀`/`▶` keyboard/button controls + `Reset Columns`) across every console table, persisted both in `localStorage` and server-side per-UID `/var/lib/securepc/ui_prefs/layout_uid_<uid>.json` (`0600`) across system reboots.
+- **Redesigned `About` Telemetry & 90-Day SecurePC Software Logs Manager (`web/index.html`, `web/styles.css`, `web/app.js`, `etc/log-policy.json`)**:
+  - Added a focused, accessible Post-Quantum Cryptography callout, streamlined hairline capability layout, and a 6-column **Installation, Storage & Release Telemetry** ribbon reporting live SQLCipher DB + WAL size, forensic log archive size, filesystem birth/install date (`stat -c %W`), last update timestamp, daemon/kernel uptime, and active policy/vault counts.
+  - Added the **SecurePC Software Logs & Retention Policy** manager inside `#about` exclusively for SecurePC's own internal logs (`securepc-app.log`, `blocked-alerts.log`, `non-us-traffic.log`, `private-lan.log`, `outbound-internet.log`, `connections.log`) with configurable max file size (default **`50 MB`**), rollover retention timeframe (default **`90 days`**), archive generations (`14` gzipped), atomic `/etc/logrotate.d/securepc` validation & sync, 1-click **Rotate & Prune Now**, and a path-traversal-guarded live tail viewer.
+
+### Changed & Fixed
+- **XRDP Remote Management Safeguard (`etc/securepc.conf`, `install.sh`)**: Added `3389` to default `INBOUND_LAN_TCP_PORTS="22,80,443,3389"` so switching `ALLOW_LAN_INBOUND="0"` preserves LAN XRDP desktop access alongside SSH.
+- **Cold-Start Live Connections, `ESTABLISHED` Socket Merge & Auto-Search Scanner (`bin/securepc-monitor.py`, `bin/securepc_ipc.py`, `web/app.js`)**: Fixed an `ev_sw` variable reference in `flush_outbound_summary()`, pre-warmed the IPC ring buffer from SQLCipher on daemon startup, merged live `ss -tunp state established` sockets (2s cache) into `/api/v1/live` and `/api/v1/lan`, made top KPI cards clickable drill-downs, added indexed `ALERTS` queries + `last_ack_epoch` watermark (`Show Ack'd History`) so `Ack Alerts` reliably zeroes active counters, and added `240ms` debounced search-as-you-type across all `Logging & Scanner` inputs.
+
+---
+
 ## [2.2.1] - 2026-12-09
 
 ### Added

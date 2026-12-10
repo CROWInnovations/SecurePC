@@ -113,11 +113,11 @@ run_step() {
     fi
 }
 
-echo "==> [1/8] Stopping and removing systemd units (monitor, firewall, GeoIP timer)..."
+echo "==> [1/8] Stopping and removing systemd units (monitor, access-engine, firewall, GeoIP timer)..."
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "  [dry-run] Stop/disable/remove securepc-{monitor.service,firewall.service,geoip-update.timer,geoip-update.service}"
+    echo "  [dry-run] Stop/disable/remove securepc-{monitor.service,access-engine.service,firewall.service,geoip-update.timer,geoip-update.service}"
 else
-    for unit in securepc-geoip-update.timer securepc-geoip-update.service securepc-monitor.service securepc-firewall.service securepc.service securepc-daemon.service; do
+    for unit in securepc-geoip-update.timer securepc-geoip-update.service securepc-access-engine.service securepc-monitor.service securepc-firewall.service securepc.service securepc-daemon.service; do
         systemctl stop "${unit}" 2>/dev/null || true
         systemctl disable "${unit}" 2>/dev/null || true
         rm -f "/etc/systemd/system/${unit}"

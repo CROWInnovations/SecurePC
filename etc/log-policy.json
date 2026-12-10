@@ -1,0 +1,6 @@
+{
+  "max_size_mb": 50,
+  "retention_days": 90,
+  "max_rotations": 14,
+  "compress": true
+}

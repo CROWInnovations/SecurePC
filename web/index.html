@@ -15,7 +15,7 @@
         <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
       </svg>
       <span class="brand-name">SECUREPC</span>
-      <span class="brand-ver" id="verBadge">v2.2.0</span>
+      <span class="brand-ver" id="verBadge">v2.3.0</span>
       <span class="chip chip-emerald" id="chipService">SERVICE ON</span>
       <span class="chip chip-neutral" id="chipNic">NIC · detecting…</span>
       <span class="chip chip-cyan" id="chipRates">↓ 0 B/s ↑ 0 B/s</span>
@@ -28,34 +28,34 @@
     </div>
   </header>
 
-  <!-- 6-CARD WINSECUREPC KPI SUMMARY STRIP -->
+  <!-- 6-CARD WINSECUREPC KPI SUMMARY STRIP (SECUREPC_BLOCKS_ALLOW_PATCH_V2) -->
   <section class="kpi-strip">
-    <div class="kpi-card">
+    <div class="kpi-card" data-kpi-action="live-allowed" role="button" tabindex="0" title="Click to inspect Allowed active connections">
       <div class="kpi-lbl">ALLOWED ACTIVE</div>
       <div class="kpi-val emerald" id="kAllowed">0</div>
       <div class="kpi-sub" id="kAllowedSub">0 encrypted records</div>
     </div>
-    <div class="kpi-card kpi-cyan">
+    <div class="kpi-card kpi-cyan" data-kpi-action="lan" role="button" tabindex="0" title="Click to open Local Network (LAN) &amp; Containers view">
       <div class="kpi-lbl">LOCAL NETWORK (LAN)</div>
       <div class="kpi-val cyan" id="kLanPeers">0</div>
       <div class="kpi-sub" id="kLanSub">0 peers · 0 LAN flows</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-crimson-card" data-kpi-action="blocked-outbound" role="button" tabindex="0" title="Click to inspect Outbound Blocks (SQLCipher + unread queue)">
       <div class="kpi-lbl">OUTBOUND BLOCKS</div>
       <div class="kpi-val crimson" id="kOutBlk">0</div>
       <div class="kpi-sub" id="kOutSub">Geo · Public SSH · DoH</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-amber-card" data-kpi-action="blocked-inbound-nonus" role="button" tabindex="0" title="Click to inspect Inbound Blocks &amp; Non-US Flags">
       <div class="kpi-lbl">INBOUND / NON-US</div>
       <div class="kpi-val amber" id="kInBlk">0</div>
       <div class="kpi-sub" id="kInSub">Perimeter drops &amp; flags</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card" data-kpi-action="policy" role="button" tabindex="0" title="Click to inspect Post-Quantum Vault &amp; ML-DSA-87 Audit Chain">
       <div class="kpi-lbl">PQC VAULT &amp; CHAIN</div>
       <div class="kpi-val emerald kpi-val-sm" id="kPqcAlg">ML-KEM-1024</div>
       <div class="kpi-sub" id="kPqcSub">SQLCipher AES-256 · 0 ckpts</div>
     </div>
-    <div class="kpi-card kpi-spark">
+    <div class="kpi-card kpi-spark" data-kpi-action="live-all" role="button" tabindex="0" title="Click to view all Live Connections">
       <div class="kpi-lbl">LIVE ACTIVITY (60S)</div>
       <canvas id="rateSpark" width="240" height="42"></canvas>
     </div>
@@ -66,11 +66,17 @@
     <div class="deck-tabs">
       <button class="tab-btn active" data-tab="live">Live Connections</button>
       <button class="tab-btn tab-cyan" data-tab="lan">Local Network (LAN)</button>
+      <!-- SECUREPC_WHITELIST_COLS_PATCH_V3 -->
       <button class="tab-btn tab-crimson" data-tab="blocked">Blocked <span class="tab-count" id="tabBlkCount">0</span></button>
+      <button class="tab-btn tab-emerald" data-tab="whitelist">Whitelist <span class="tab-count tab-count-emerald" id="tabWlCount">0</span></button>
+      <!-- SECUREPC_IGNORED_TAB_PATCH_V4 -->
+      <button class="tab-btn" data-tab="ignored" title="Muted repeating traffic — still enforced by firewall &amp; tracked in SQLCipher">Ignored <span class="tab-count tab-count-muted" id="tabIgnCount">0</span></button>
       <button class="tab-btn" data-tab="scanner">Logging &amp; Scanner</button>
       <span class="tab-sep"></span>
       <button class="tab-btn tab-orange" data-tab="policy">Region &amp; FVEY Policy</button>
       <button class="tab-btn tab-amber" data-tab="forensics">Forensics</button>
+      <!-- SECUREPC_ACCESS_ANALYTICS_PATCH_V7 -->
+      <button class="tab-btn tab-cyan" data-tab="access" title="Authenticated Source IPs, Physical/BMC Console Topology, Privilege Flow &amp; Visual Analytics">Access Logging <span class="tab-count tab-count-cyan" id="tabAccLiveCount">0</span></button>
       <button class="tab-btn tab-crimson" data-tab="privesc">PrivEsc &amp; SUID</button>
       <button class="tab-btn tab-emerald" data-tab="hardening">Hardening &amp; Twin</button>
       <button class="tab-btn" data-tab="about">About</button>
@@ -83,6 +89,7 @@
         <button class="btn btn-sm btn-crimson" id="btnQuickBlockInline">Block</button>
       </div>
       <input type="text" id="globalFilter" class="input-inline filter-input" placeholder="Filter live flows…" />
+      <button class="btn btn-sm" id="btnResetTableCols" title="Reset column order &amp; sort on the active tab table">Reset Columns</button>
     </div>
   </nav>
 
@@ -113,7 +120,9 @@
         <div class="action-row">
           <button class="btn btn-sm btn-amber" id="btnSelInvestigate" disabled>Investigate Selected</button>
           <button class="btn btn-sm btn-cyan" id="btnSelCopy" disabled>Copy Flow &amp; Cert</button>
+          <button class="btn btn-sm btn-emerald" id="btnSelAllow" disabled>Allow</button>
           <button class="btn btn-sm btn-orange" id="btnSelTemp" disabled>Allow 15m</button>
+          <button class="btn btn-sm" id="btnSelIgnore" disabled title="Mute dashboard alerts for this repeating traffic while keeping firewall blocks &amp; SQLCipher logging active">Ignore</button>
           <button class="btn btn-sm btn-crimson" id="btnSelBlock" disabled>Block Peer</button>
         </div>
         <div class="action-row">
@@ -129,6 +138,7 @@
             <option value="BLOCKED">Blocked</option>
           </select>
           <label class="chk-inline"><input type="checkbox" id="liveDedup" checked /> Collapse Bursts</label>
+          <label class="chk-inline" title="Show traffic matching active Ignore rules"><input type="checkbox" id="liveShowIgnored" /> Show Ignored</label>
           <label class="chk-inline"><input type="checkbox" id="livePause" /> Pause</label>
           <span class="muted mono" id="liveMeta">0 flows</span>
         </div>
@@ -179,6 +189,22 @@
 
     <!-- TAB 3: BLOCKED & ALERTS -->
     <section class="tab-pane" id="pane-blocked">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" id="blkFilterPills">
+          <button class="btn btn-sm btn-crimson" data-blk-mode="ALL_ALERTS">All Blocks &amp; Flags</button>
+          <button class="btn btn-sm" data-blk-mode="OUTBOUND">Outbound Blocks</button>
+          <button class="btn btn-sm" data-blk-mode="INBOUND_NONUS">Inbound + Non-US</button>
+          <button class="btn btn-sm" data-blk-mode="INBOUND">Inbound Only</button>
+          <button class="btn btn-sm" data-blk-mode="FLAGGED">Non-US Flags Only</button>
+        </div>
+        <div class="action-row">
+          <input type="text" id="blkSearch" class="input-inline" placeholder="Filter IP, port (e.g. 3389), domain, CC, process…" />
+          <label class="chk-inline"><input type="checkbox" id="blkDedup" checked /> Collapse Bursts</label>
+          <label class="chk-inline" title="Include historical SQLCipher records prior to your last Acknowledge"><input type="checkbox" id="blkShowHistory" /> Show Ack'd History</label>
+          <label class="chk-inline" title="Include muted traffic matching active Ignore rules"><input type="checkbox" id="blkShowIgnored" /> Show Ignored</label>
+          <span class="muted mono" id="blockedMeta">0 alerts</span>
+        </div>
+      </div>
       <div class="pane-scroll">
         <table class="data-table">
           <thead>
@@ -198,11 +224,130 @@
         </table>
       </div>
       <div class="pane-footer">
-        <span class="muted">Hard-enforced threats: Public SSH, China, Russia, Iran, Middle East, DoH Bypass, Unsolicited Public Probes &amp; Custom Blocks</span>
+        <span class="muted">Click <b>Allow IP</b> or <b>Allow Domain</b> on any blocked/flagged tool (e.g. Obsidian, GNURadio) to add it permanently to the bypass &amp; allowlist</span>
         <div class="action-row">
           <button class="btn btn-sm" id="btnRefreshBlocked">Refresh</button>
           <button class="btn btn-sm btn-emerald" id="btnAckTab">Acknowledge Queue</button>
         </div>
+      </div>
+    </section>
+
+    <!-- TAB 3B: WHITELIST (BYPASS & ALLOWLIST MANAGER) -->
+    <section class="tab-pane" id="pane-whitelist">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" style="flex-wrap:wrap;gap:6px">
+          <input type="text" id="wlTargetInput" class="input-inline" style="min-width:270px" placeholder="IP, IP:Port, CIDR, Domain, or 'domain (via IP)'…" />
+          <input type="text" id="wlNoteInput" class="input-inline" style="min-width:210px" placeholder="Optional note (e.g. Kali Repo, NTP, DNS)…" />
+          <button class="btn btn-sm btn-emerald" id="btnWlAdd">+ Add to Whitelist</button>
+        </div>
+        <div class="action-row">
+          <select id="wlTypeFilter" class="select-sm">
+            <option value="ALL">Type: All Whitelisted</option>
+            <option value="DOMAIN">Domains Only</option>
+            <option value="IP">IPs / CIDRs Only</option>
+            <option value="TEMP">Temp 15m Rules</option>
+          </select>
+          <input type="text" id="wlSearch" class="input-inline input-sm" placeholder="Filter whitelist…" />
+          <button class="btn btn-sm" id="btnRefreshWhitelist">Refresh</button>
+        </div>
+      </div>
+      <div class="pane-scroll">
+        <table class="data-table" id="whitelistTable">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Whitelisted Target</th>
+              <th>Enforcement Scope &amp; Port</th>
+              <th>Added</th>
+              <th>Note / Source</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="whitelistTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted">Whitelisted IPs/CIDRs bypass kernel nftables GeoIP/DoH/custom blocks (@custom_allow); whitelisted domains bypass NFQUEUE DNS/SNI/HTTP &amp; Non-US flags. Drag headers or use ◀ ▶ to rearrange columns (saved across reboots).</span>
+        <span class="muted mono" id="whitelistMeta">0 entries</span>
+      </div>
+    </section>
+
+    <!-- TAB 3C: IGNORED TRAFFIC (ALERT SUPPRESSION WITH FULL FIREWALL & SQLCIPHER TRACKING) -->
+    <section class="tab-pane" id="pane-ignored">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" style="flex-wrap:wrap;gap:6px">
+          <select id="ignScopeSelect" class="select-sm" title="Matching granularity">
+            <option value="PROC_TARGET">Scope: Process + Target (Recommended)</option>
+            <option value="DOMAIN">Scope: Domain (All Processes)</option>
+            <option value="IP">Scope: IP / IP:Port (All Processes)</option>
+          </select>
+          <input type="text" id="ignProcInput" class="input-inline" style="min-width:145px" placeholder="Process (e.g. firefox-esr)…" />
+          <input type="text" id="ignTargetInput" class="input-inline" style="min-width:220px" placeholder="Domain, IP, or IP:Port…" />
+          <input type="text" id="ignNoteInput" class="input-inline" style="min-width:185px" placeholder="Optional note (e.g. Update check)…" />
+          <button class="btn btn-sm btn-amber" id="btnIgnAdd">+ Add Ignore Rule</button>
+        </div>
+        <div class="action-row">
+          <input type="text" id="ignSearch" class="input-inline input-sm" placeholder="Filter rules &amp; tracked events…" />
+          <label class="chk-inline"><input type="checkbox" id="ignDedup" checked /> Collapse Bursts</label>
+          <button class="btn btn-sm" id="btnRefreshIgnored">Refresh</button>
+        </div>
+      </div>
+
+      <div class="ignored-split-grid">
+        <div class="subcard subcard-flex ignored-rules-card">
+          <div class="subcard-hdr">
+            <span class="amber">ACTIVE IGNORE RULES (ALERTS MUTED · FIREWALL BLOCKS &amp; SQLCIPHER LOGGING STILL ACTIVE)</span>
+            <span class="muted mono" id="ignoredRulesMeta">0 rules</span>
+          </div>
+          <div class="pane-scroll">
+            <table class="data-table" id="ignoredRulesTable">
+              <thead>
+                <tr>
+                  <th>Scope</th>
+                  <th>Process</th>
+                  <th>Muted Target</th>
+                  <th>Port</th>
+                  <th>Firewall &amp; Audit Posture</th>
+                  <th>Tracked Hits</th>
+                  <th>Added</th>
+                  <th>Note</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ignoredRulesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="subcard subcard-flex ignored-events-card">
+          <div class="subcard-hdr">
+            <span class="cyan">TRACKED IGNORED TRAFFIC LOG (RECORDED IN SQLCIPHER AUDIT DB · HIDDEN FROM LIVE &amp; BLOCKED)</span>
+            <span class="muted mono" id="ignoredEventsMeta">0 tracked events</span>
+          </div>
+          <div class="pane-scroll">
+            <table class="data-table" id="ignoredEventsTable">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Enforced Verdict</th>
+                  <th>Category / Country</th>
+                  <th>Process (PID)</th>
+                  <th>Source</th>
+                  <th>Destination</th>
+                  <th>Domain / Note</th>
+                  <th>Matched Rule</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ignoredEventsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane-footer">
+        <span class="muted">Ignored traffic is <b>never</b> whitelisted in nftables — blocked connections remain blocked and signed in SQLCipher <code>events.db</code>, without triggering unread badges.</span>
+        <span class="muted mono" id="ignoredFooterMeta"> Enforcement: 100% Active </span>
       </div>
     </section>
 
@@ -221,6 +366,11 @@
           <option value="FLAGGED">FLAGGED (Non-US)</option>
           <option value="ALLOWED">ALLOWED</option>
         </select>
+        <select id="scDirection" class="select-sm">
+          <option value="ALL">Dir: All</option>
+          <option value="OUTBOUND">OUTBOUND</option>
+          <option value="INBOUND">INBOUND</option>
+        </select>
         <input type="text" id="scCountry" class="input-inline input-xs" placeholder="CC (US/CN)" />
         <input type="text" id="scIp" class="input-inline input-sm" placeholder="IP / Prefix" />
         <input type="text" id="scPort" class="input-inline input-xs" placeholder="Port" />
@@ -233,7 +383,9 @@
           <option value="86400">Last 24h</option>
           <option value="604800">Last 7d</option>
         </select>
+        <!-- SECUREPC_LIVE_SCANNER_PATCH_V5 -->
         <button class="btn btn-sm btn-emerald" id="btnRunScan">Scan SQLCipher DB</button>
+        <button class="btn btn-sm" id="btnClearScan" title="Clear all scanner search fields">Clear</button>
         <button class="btn btn-sm btn-cyan" id="btnExportSigned">Export ML-DSA-87 CSV</button>
       </div>
       <div class="pane-scroll">
@@ -381,6 +533,165 @@
         <div class="subcard">
           <div class="subcard-hdr"><span class="emerald">OPEN SOCKETS, BROWSER TABS &amp; RECENT FLOWS</span></div>
           <div class="subcard-scroll" id="fCardNetwork"><div class="muted">No process selected.</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6B: ACCESS LOGGING, PRIVILEGE FLOW TOPOLOGY & VISUAL ANALYTICS -->
+    <section class="tab-pane access-pane-scroll" id="pane-access">
+      <!-- TOP DATE/TIME RANGE, DRILL-DOWN FILTERS & ENGINE TELEMETRY BAR -->
+      <div class="scanner-strip blocked-filter-strip access-ctrl-bar">
+        <div class="action-row" style="flex-wrap:wrap;gap:5px">
+          <div class="action-row" id="accPresetPills" style="gap:4px">
+            <button type="button" class="btn btn-xs" data-acc-range="today">Today</button>
+            <button type="button" class="btn btn-xs" data-acc-range="24h">24h</button>
+            <button type="button" class="btn btn-xs" data-acc-range="7d">7d</button>
+            <button type="button" class="btn btn-xs btn-cyan" data-acc-range="30d">30d</button>
+            <button type="button" class="btn btn-xs" data-acc-range="90d">90d</button>
+          </div>
+          <span class="muted mono" style="font-size:11px;margin-left:4px">From:</span>
+          <input type="datetime-local" id="accFromDt" class="input-inline input-dt" />
+          <span class="muted mono" style="font-size:11px">To:</span>
+          <input type="datetime-local" id="accToDt" class="input-inline input-dt" />
+          <button type="button" class="btn btn-xs btn-emerald" id="btnAccApplyDt">Apply Window</button>
+        </div>
+
+        <div class="action-row" style="flex-wrap:wrap;gap:6px">
+          <select id="accIpFilter" class="select-sm" title="Filter by Source IP or Console">
+            <option value="ALL">Source: All IPs &amp; Console</option>
+          </select>
+          <select id="accUserFilter" class="select-sm" title="Filter by OS Account">
+            <option value="ALL">Account: All Users</option>
+          </select>
+          <select id="accVecFilter" class="select-sm" title="Filter by Entry Vector">
+            <option value="ALL">Vector: All Access</option>
+            <option value="SSH">SSH (TCP/22)</option>
+            <option value="XRDP">XRDP (TCP/3389)</option>
+            <option value="CONSOLE">Physical / BMC Console</option>
+            <option value="PRIV">Privilege Switch (su / sudo)</option>
+            <option value="FAILED">Failed / Pre-Auth Only</option>
+          </select>
+          <button type="button" class="btn btn-xs" id="btnAccClearFilters" title="Reset IP, Account, and Vector filters">Reset Filter</button>
+          <label class="chk-inline" title="Stream live delta updates every 6s only while this tab is open (0% background UI load)">
+            <input type="checkbox" id="accLiveToggle" checked /> Live
+          </label>
+          <button type="button" class="btn btn-xs btn-cyan" id="btnAccSyncNow" title="Trigger immediate delta log ingest">↻ Sync</button>
+        </div>
+      </div>
+
+      <!-- 6-PILL ACCESS KPI SUMMARY + ISOLATED MICRO-ENGINE TELEMETRY -->
+      <div class="access-kpi-row">
+        <div class="priv-pill"><span class="pill-lbl">LIVE SESSIONS NOW</span><b class="emerald mono" id="accKpiLive">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">AUTHENTICATED LOGINS</span><b class="cyan mono" id="accKpiTotal">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">OPENSSH (TCP/22)</span><b class="cyan mono" id="accKpiSsh">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">XRDP DESKTOP (3389)</span><b class="emerald mono" id="accKpiXrdp">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">SU / SUDO ESCALATIONS</span><b class="amber mono" id="accKpiPriv">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">FAILED / PRE-AUTH</span><b class="crimson mono" id="accKpiFail">0</b></div>
+        <div class="priv-pill access-engine-pill">
+          <span class="pill-lbl">ISOLATED MICRO-ENGINES (0 NET)</span>
+          <span class="emerald mono" id="accEngineMeta" style="font-size:11px;font-weight:700">Sidecar Ready · Nice 15</span>
+        </div>
+      </div>
+
+      <!-- ENGINE 1: INTERACTIVE 4-TIER ACCESS TOPOLOGY & PRIVILEGE FLOW GRAPH -->
+      <div class="subcard access-topo-card">
+        <div class="subcard-hdr">
+          <span class="cyan">ACCESS TOPOLOGY &amp; PRIVILEGE FLOW GRAPH (AUTHENTICATED IPs · BMC CONSOLE · ENTRY VECTORS · ACCOUNTS · SU/SUDO)</span>
+          <div class="action-row" style="gap:5px">
+            <span class="muted mono" id="accActiveDrillTag" style="font-size:10.5px">Click any node to isolate path</span>
+            <button type="button" class="btn btn-xs" id="btnAccZoomOut">−</button>
+            <button type="button" class="btn btn-xs" id="btnAccZoomFit">100%</button>
+            <button type="button" class="btn btn-xs" id="btnAccZoomIn">+</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnAccExportSvg">Export SVG</button>
+          </div>
+        </div>
+        <div class="access-topo-stage" id="accTopoStage">
+          <div class="empty-state">Loading Access Topology &amp; Privilege Flow Graph from isolated sidecar…</div>
+        </div>
+        <div class="graph-legend">
+          <span><i class="dot dot-emerald"></i> Active Live Session / XRDP (3389)</span>
+          <span><i class="dot dot-cyan"></i> OpenSSH (TCP/22)</span>
+          <span><i class="dot" style="background:#a78bfa"></i> Physical / BMC KVM Console</span>
+          <span><i class="dot dot-amber"></i> Lateral Switch (su)</span>
+          <span><i class="dot dot-crimson"></i> Root Escalation (sudo)</span>
+          <span class="spacer"></span>
+          <span class="muted" id="accLiveSessionsSummary">0 active sessions</span>
+        </div>
+      </div>
+
+      <!-- ENGINES 2 & 3: SOURCE IP & ACCOUNT ACCESS VISUAL ANALYTICS TRIO -->
+      <div class="access-charts-grid">
+        <div class="subcard access-chart-card">
+          <div class="subcard-hdr">
+            <span class="cyan" id="accTimelineTitle">AUTHENTICATION &amp; SESSION TIMELINE</span>
+            <span class="muted mono" style="font-size:10px">Click a day bar to zoom into 24h</span>
+          </div>
+          <div class="access-chart-body" id="accTimelineChart"></div>
+        </div>
+
+        <div class="subcard access-chart-card">
+          <div class="subcard-hdr">
+            <span class="emerald">SOURCE IP &amp; CONSOLE ATTRIBUTION</span>
+            <span class="muted mono" style="font-size:10px" id="accIpCountMeta">0 sources</span>
+          </div>
+          <div class="access-chart-body access-bars-scroll" id="accIpChart"></div>
+        </div>
+
+        <div class="subcard access-chart-card">
+          <div class="subcard-hdr">
+            <span class="amber">OS ACCOUNT &amp; PRIVILEGE BREAKDOWN</span>
+            <span class="muted mono" style="font-size:10px" id="accUserCountMeta">0 accounts</span>
+          </div>
+          <div class="access-chart-body access-bars-scroll" id="accAccountChart"></div>
+        </div>
+      </div>
+
+      <!-- MASTER SOURCE IP SUMMARY & CHRONOLOGICAL ACCESS LEDGER (SORTABLE & MOVABLE COLUMNS) -->
+      <div class="subcard access-ledger-card">
+        <div class="subcard-hdr">
+          <div class="action-row" style="gap:6px">
+            <button type="button" class="btn btn-xs btn-cyan" id="btnAccViewIpSum">Source IP Master Summary</button>
+            <button type="button" class="btn btn-xs" id="btnAccViewEvents">Chronological Access Ledger</button>
+          </div>
+          <div class="action-row" style="gap:6px">
+            <input type="text" id="accTableSearch" class="input-inline input-sm" placeholder="Filter table rows…" />
+            <span class="muted mono" id="accTableMeta" style="font-size:10.5px">0 rows</span>
+          </div>
+        </div>
+
+        <div class="pane-scroll" id="accIpSummaryWrap">
+          <table class="data-table" id="accessIpSummaryTable">
+            <thead>
+              <tr>
+                <th>Source IP / Console</th>
+                <th>Host / Category</th>
+                <th>Live Status</th>
+                <th>Services Accessed</th>
+                <th>Authenticated Accounts</th>
+                <th>Failed / Pre-Auth</th>
+                <th>First Seen</th>
+                <th>Last Seen</th>
+              </tr>
+            </thead>
+            <tbody id="accessIpSummaryTbody"></tbody>
+          </table>
+        </div>
+
+        <div class="pane-scroll hidden" id="accEventsWrap">
+          <table class="data-table" id="accessEventsTable">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Status</th>
+                <th>Entry Vector</th>
+                <th>Source IP / Console</th>
+                <th>Account / Privilege Flow</th>
+                <th>TTY / Port</th>
+                <th>Forensic Detail</th>
+              </tr>
+            </thead>
+            <tbody id="accessEventsTbody"></tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -540,20 +851,19 @@
       </div>
     </section>
 
-    <!-- TAB 9: ABOUT, POST-QUANTUM ARCHITECTURE, GITHUB UPDATER & CLI HELP -->
-    <section class="tab-pane about-pane-scroll" id="pane-about">
-      <!-- 1. WINSECUREPC-STYLE HERO CARD WITH FRAMED BANNER & CROW INNOVATIONS IDENTITY -->
-      <div class="about-hero-card">
+    <!-- TAB 9: ABOUT, POST-QUANTUM ARCHITECTURE, TELEMETRY & GITHUB UPDATER (SECUREPC_ABOUT_REDESIGN_PATCH_V6) -->
+    <section class="tab-pane about-pane-scroll about-v6" id="pane-about">
+      <!-- 1. HERO IDENTITY + STOIC POST-QUANTUM STATEMENT ABOVE ACTION LINKS -->
+      <div class="about-hero-card about-hero-v6">
         <a class="about-banner-frame" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer" title="SecurePC — CROW Innovations (https://github.com/CROWInnovations/SecurePC)">
           <img src="/banner.jpg" alt="SecurePC by CROW Innovations" class="about-banner-img" />
         </a>
         <div class="about-hero-content">
           <div class="about-pill-row">
             <span class="about-pill pill-cyan">LINUX 5.4–7.x | SOLARIS</span>
-            <span class="about-pill pill-emerald">KERNEL NFTABLES + NFQUEUE DPI</span>
-            <span class="about-pill pill-emerald">NIST CNSA 2.0 DUAL-PQC</span>
+            <span class="about-pill pill-emerald">KERNEL NFTABLES + NFQUEUE</span>
+            <span class="about-pill pill-emerald">POST-QUANTUM CRYPTO</span>
             <span class="about-pill pill-emerald">100% LOCAL OFFLINE</span>
-            <span class="about-pill pill-emerald">PRODUCTION READY</span>
           </div>
           <div class="about-brand-line">
             <svg class="shield-svg" viewBox="0 0 32 32" aria-hidden="true">
@@ -561,120 +871,226 @@
               <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
             </svg>
             <span class="about-title-main">Linux<b class="emerald">SecurePC</b></span>
-            <span class="badge b-allowed" id="aboutInstalledVer">v2.2.0</span>
+            <span class="badge b-allowed" id="aboutInstalledVer">v2.3.0</span>
             <span class="muted mono" style="font-size:11px">by CROW Innovations</span>
           </div>
-          <div class="about-subtitle emerald">Autonomous Linux Kernel Firewall, Deep Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
+          <div class="about-subtitle emerald">Autonomous Kernel Firewall, Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
           <p class="about-desc">
-            Developed by <b>CROW Innovations</b>, SecurePC is a standalone, zero-cloud-dependency Linux endpoint defense suite that enforces FVEY-aware kernel perimeter blocking, anti-QUIC/DoH/DoT inspection, real-time process forensics, SUID/PrivEsc auditing, and self-healing system hardening—while sealing your entire forensic database and rollback history with military-grade <b>Post-Quantum Cryptography</b>.
+            Developed by <b>CROW Innovations</b>, SecurePC is a standalone, zero-cloud Linux defense engine providing FVEY-aware perimeter enforcement, deep packet inspection, live process forensics, privilege-escalation auditing, and self-healing system hardening.
           </p>
-          <div class="action-row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
-            <a class="btn btn-emerald" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">SecurePC GitHub ↗</a>
-            <a class="btn" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations ↗</a>
-            <button class="btn btn-cyan" id="btnOpenCliHelp">? CLI Help &amp; Commands</button>
-            <button class="btn btn-cyan" id="btnHeroUpdate">↻ Update from GitHub</button>
+
+          <div class="about-stoic-pqc">
+            <div class="about-stoic-hdr">
+              <span class="emerald">POST-QUANTUM CRYPTOGRAPHY — BUILT FOR WHAT COMES NEXT</span>
+              <span class="badge b-allowed" id="aboutPqcBadge">CNSA-2.0-FULL-DUAL</span>
+            </div>
+            <p class="about-stoic-text">
+              Standard encryption was built for yesterday's computers. Adversaries already capture encrypted data today, waiting for quantum machines strong enough to crack it open. SecurePC stands ahead of that curve—sealing your security logs, keys, and system backups with next-generation <b>Post-Quantum Cryptography</b>. It is the future of encryption, and SecurePC puts your system on the leading edge so your records remain tamper-proof today and unbreakable tomorrow.
+            </p>
+          </div>
+
+          <div class="action-row" style="flex-wrap:wrap;gap:8px;margin-top:4px">
+            <a class="btn btn-sm btn-emerald" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">SecurePC GitHub ↗</a>
+            <a class="btn btn-sm" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations ↗</a>
+            <button class="btn btn-sm btn-cyan" id="btnOpenCliHelp">? CLI Help &amp; Commands</button>
+            <button class="btn btn-sm btn-cyan" id="btnHeroUpdate">↻ Update from GitHub</button>
           </div>
         </div>
       </div>
 
-      <!-- 2. POST-QUANTUM SECURITY EXPLANATION + LIVE GITHUB REPOSITORY UPDATER -->
-      <div class="about-mid-grid">
-        <div class="subcard subcard-pqc">
-          <div class="subcard-hdr">
-            <span class="emerald">WHY SECUREPC SECURES YOUR SYSTEM BETTER — POST-QUANTUM CRYPTOGRAPHY</span>
-            <span class="badge b-allowed" id="aboutPqcBadge">CNSA-2.0-FULL-DUAL</span>
+      <!-- 2. STREAMLINED INSTALLATION, DATABASE & RELEASE TELEMETRY LEDGER (NO BULKY BOXES) -->
+      <div class="about-section-v6">
+        <div class="about-sec-bar">
+          <span class="about-sec-title">INSTALLATION, STORAGE &amp; RELEASE TELEMETRY</span>
+          <button class="btn btn-xs" id="btnRefreshAboutMeta" title="Refresh live database &amp; disk metrics">↻ Refresh Telemetry</button>
+        </div>
+
+        <div class="about-telemetry-ribbon">
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">SQLCIPHER DATABASE</span>
+            <strong class="abt-stat-val emerald" id="abtDbSize">—</strong>
+            <span class="abt-stat-sub mono" id="abtDbSub">Encrypted events.db + WAL</span>
           </div>
-          <div class="subcard-scroll" style="gap:8px;padding:10px 12px">
-            <div class="pqc-callout">
-              <b>Quantum-Resistant Audit &amp; Rollback Protection (NIST FIPS 203 / 204 / 205 &amp; NSA CNSA 2.0):</b>
-              Your encrypted <code>SQLCipher AES-256-CBC + HMAC-SHA512</code> forensic database key is envelope-wrapped using <b>Hybrid X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM</b>. Every audit checkpoint, compliance export, and hardening rollback bundle is signed with <b>ML-DSA-87</b> (FIPS 204 lattice) and co-signed with stateless hash-based <b>SLH-DSA-SHA2-256f</b> (FIPS 205, zero lattice assumptions)—defeating "harvest now, decrypt later" attacks and silent log tampering even against future quantum computers.
-            </div>
-            <div class="pqc-callout pqc-callout-cyan">
-              <b>Why It Outperforms Traditional Firewalls &amp; Legacy Auditors:</b>
-              Unlike legacy UFW/iptables wrappers or text-only scanners, SecurePC combines <b>verdict-first kernel NFQUEUE DPI</b> (closing QUIC/UDP-443, DoH/DoT, split-packet SSH, and SNI bypasses), <b>zero-cache Polkit privilege separation</b>, <b>free-range interactive process forensics</b>, and a <b>Continuous System Twin</b> that protects Docker, WireGuard/Tailscale, browsers, and NVIDIA drivers while automatically self-healing drifted controls and corrupted configs.
-            </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">FORENSIC LOG ARCHIVE</span>
+            <strong class="abt-stat-val cyan" id="abtLogSize">—</strong>
+            <span class="abt-stat-sub mono" id="abtLogSub">/var/log/securepc</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">INITIAL INSTALL DATE</span>
+            <strong class="abt-stat-val" id="abtInstallDate">—</strong>
+            <span class="abt-stat-sub mono" id="abtInstallSub">/usr/local/lib/securepc</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">LAST SYSTEM UPDATE</span>
+            <strong class="abt-stat-val" id="abtUpdateDate">—</strong>
+            <span class="abt-stat-sub mono" id="abtUpdateSub">Core &amp; patch timestamp</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">DAEMON &amp; KERNEL</span>
+            <strong class="abt-stat-val emerald" id="abtHostUptime">—</strong>
+            <span class="abt-stat-sub mono" id="abtHostSub">nftables · NFQUEUE</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">ACTIVE POLICY &amp; VAULT</span>
+            <strong class="abt-stat-val amber" id="abtPolicySummary">—</strong>
+            <span class="abt-stat-sub mono" id="abtPolicySub">ML-DSA-87 signed chain</span>
           </div>
         </div>
 
-        <div class="subcard">
-          <div class="subcard-hdr">
-            <span class="cyan">GITHUB REPOSITORY UPDATER · CROWInnovations/SecurePC</span>
+        <div class="about-release-strip">
+          <div class="about-release-info">
             <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
+            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v2.3.0</b></span>
+            <span class="muted">·</span>
+            <span class="mono">GitHub: <b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></span>
+            <span class="muted">·</span>
+            <span id="updComparison" class="muted">Query <code>CROWInnovations/SecurePC</code> over TLS 1.2+ (preserves policies, PQC keys &amp; logs).</span>
+            <span class="muted mono" id="updCheckedAt"></span>
           </div>
-          <div class="subcard-scroll" style="padding:10px 12px">
-            <table class="kv-table">
-              <tr><td>GitHub Repo</td><td class="cyan"><a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">https://github.com/CROWInnovations/SecurePC ↗</a></td></tr>
-              <tr><td>Installed Version</td><td><b class="emerald" id="updLocalVer">v2.2.0</b></td></tr>
-              <tr><td>GitHub Latest</td><td><b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></td></tr>
-              <tr><td>Pull Status</td><td id="updComparison">Click "Check GitHub" or "Pull &amp; Update from GitHub" to query latest Semantic Version over TLS 1.2+.</td></tr>
-              <tr><td>Last Checked</td><td id="updCheckedAt">—</td></tr>
-            </table>
-            <div class="action-row mt-8" style="flex-wrap:wrap">
-              <button class="btn btn-cyan" id="btnCheckUpdates">Check GitHub for Updates</button>
-              <button class="btn btn-emerald" id="btnInstallUpdate" disabled>Pull &amp; Install Newer Release from GitHub</button>
-              <button class="btn btn-orange" id="btnForceUpdate">Pull &amp; Reinstall from GitHub</button>
+          <div class="action-row" style="flex-wrap:wrap;gap:6px">
+            <button class="btn btn-xs btn-cyan" id="btnCheckUpdates">Check GitHub</button>
+            <button class="btn btn-xs btn-emerald" id="btnInstallUpdate" disabled>Install Release</button>
+            <button class="btn btn-xs btn-orange" id="btnForceUpdate">Reinstall</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2B. SECUREPC INTERNAL SOFTWARE LOGS & RETENTION POLICY (SECUREPC_APP_LOGS_IDLE_PATCH_V8) -->
+      <div class="about-section-v6">
+        <div class="about-sec-bar">
+          <div>
+            <span class="about-sec-title">SECUREPC SOFTWARE LOGS &amp; RETENTION POLICY</span>
+            <span class="muted" style="font-size:10.5px;margin-left:8px">Internal logs generated by the SecurePC app itself (excludes OS/system logs)</span>
+          </div>
+          <span class="badge b-allowed" id="abtLogPolBadge">MAX 50 MB · 90-DAY ROLLOVER</span>
+        </div>
+
+        <div class="about-logpol-bar">
+          <div class="action-row" style="flex-wrap:wrap;gap:8px">
+            <label class="abt-pol-field">
+              <span>Max File Size</span>
+              <select id="abtPolMaxMb" class="select-sm">
+                <option value="10">10 MB</option>
+                <option value="25">25 MB</option>
+                <option value="50" selected>50 MB (Default)</option>
+                <option value="100">100 MB</option>
+                <option value="250">250 MB</option>
+              </select>
+            </label>
+            <label class="abt-pol-field">
+              <span>Rollover Timeframe</span>
+              <select id="abtPolDays" class="select-sm">
+                <option value="14">14 Days</option>
+                <option value="30">30 Days</option>
+                <option value="60">60 Days</option>
+                <option value="90" selected>90 Days (Default)</option>
+                <option value="180">180 Days</option>
+                <option value="365">365 Days</option>
+              </select>
+            </label>
+            <label class="abt-pol-field">
+              <span>Archive Generations</span>
+              <select id="abtPolRotations" class="select-sm">
+                <option value="7">7 Archives</option>
+                <option value="14" selected>14 Archives</option>
+                <option value="30">30 Archives</option>
+                <option value="90">90 Archives</option>
+              </select>
+            </label>
+            <label class="chk-inline" title="Compress rotated SecurePC logs with gzip (.gz)">
+              <input type="checkbox" id="abtPolCompress" checked /> Gzip Archives
+            </label>
+          </div>
+          <div class="action-row" style="flex-wrap:wrap;gap:6px">
+            <button type="button" class="btn btn-xs btn-emerald" id="btnSaveLogPolicy">Save Policy</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnRotateLogsNow" title="Run logrotate &amp; prune archives older than the rollover timeframe">↻ Rotate &amp; Prune Now</button>
+          </div>
+        </div>
+
+        <div class="about-softlogs-split">
+          <div class="about-softlogs-list" id="abtSoftLogsList">
+            <div class="muted" style="padding:12px 4px;font-size:11px">Loading SecurePC software log streams…</div>
+          </div>
+
+          <div class="about-softlogs-viewer">
+            <div class="about-softlogs-vhdr">
+              <div class="action-row" style="gap:6px">
+                <span class="cyan mono" id="abtLogViewerTitle" style="font-size:11px;font-weight:700">securepc-app.log</span>
+                <span class="muted" id="abtLogViewerSub" style="font-size:10.5px">Internal App &amp; Daemon Events</span>
+              </div>
+              <div class="action-row" style="gap:5px">
+                <input type="text" id="abtLogFilter" class="input-inline input-xs" style="min-width:140px" placeholder="Filter log lines…" />
+                <button type="button" class="btn btn-xs" id="btnRefreshSoftLogs">Refresh</button>
+              </div>
             </div>
-            <div class="muted mt-8" id="updNotes">
-              Pulls directly from <code>github.com/CROWInnovations/SecurePC</code> over verified HTTPS (TLS 1.2+) using strict Semantic Versioning while preserving <code>/etc/securepc/*</code> policies, <code>/var/lib/securepc/keys/*</code> PQC vaults, and <code>/var/log/securepc/*</code> logs.
+            <pre class="about-softlogs-pre" id="abtLogViewerPre">Loading SecurePC internal application log…</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. FOCUSED DEFENSE ARCHITECTURE BREAKDOWN (KEEPS ALL 6 ICONS · ZERO BOXY BLOAT) -->
+      <div class="about-section-v6">
+        <div class="about-sec-bar">
+          <span class="about-sec-title">CORE DEFENSE ARCHITECTURE</span>
+          <span class="muted mono" style="font-size:10.5px">6 Integrated Subsystems · Zero Cloud Dependency</span>
+        </div>
+
+        <div class="about-arch-matrix">
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">🛡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Kernel nftables Perimeter</b> <span class="muted mono">239 Countries · FVEY Policy</span></div>
+              <div class="about-arch-desc">Enforces default-drop public inbound, regional GeoIP filtering, Public SSH lockouts, and anti-QUIC / DoH bypass controls directly in kernel space.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-cyan">⚡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Verdict-First NFQUEUE &amp; TLS</b> <span class="muted mono">Wire-Speed Packet &amp; X.509 DPI</span></div>
+              <div class="about-arch-desc">Inspects DNS, TLS SNI, HTTP, and split-packet SSH headers in microseconds alongside live OpenSSL certificate verification.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">⬡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Process Lineage Forensics</b> <span class="muted mono">ELF SHA-256 · Live Flow Graph</span></div>
+              <div class="about-arch-desc">Traces every socket back to its exact PID, parent chain, binary hash, OS package status, and interactive process flow graph.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-cyan">◈</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Self-Aware Hardening &amp; Twin</b> <span class="muted mono">43 Controls · Auto Self-Heal</span></div>
+              <div class="about-arch-desc">Continuously audits and heals drifted kernel/OS controls while guarding active Docker, VPN, desktop, and GPU workloads.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-amber">⌕</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>PrivEsc &amp; SUID Auditor</b> <span class="muted mono">Capabilities · Sudoers · GTFOBins</span></div>
+              <div class="about-arch-desc">Scans SUID/SGID binaries, elevated Linux capabilities, root-owned userspace tools, and high-risk sudoers rules on demand.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">🔒</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>CNSA 2.0 Vault &amp; Polkit Guard</b> <span class="muted mono">ML-KEM-1024 · ML-DSA-87</span></div>
+              <div class="about-arch-desc">Protects database keys and audit checkpoints with dual Post-Quantum signatures, Polkit privilege separation, and strict CSRF guards.</div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 3. SIX CAPABILITY PILLARS (MATCHED TO WINSECUREPC 3x2 ARCHITECTURE) -->
-      <div class="about-pillars-grid">
-        <div class="pillar-card">
-          <div class="pillar-icon pill-emerald">🛡</div>
-          <div>
-            <div class="pillar-title">Kernel nftables &amp; Anti-Bypass</div>
-            <div class="pillar-desc">Dual-stack 239-country FVEY/GeoIP perimeter, default-drop public inbound, Public SSH blocking, silent anti-QUIC (UDP/443) &amp; DoH/DoT lockouts.</div>
-          </div>
-        </div>
-        <div class="pillar-card">
-          <div class="pillar-icon pill-cyan">⚡</div>
-          <div>
-            <div class="pillar-title">Verdict-First NFQUEUE &amp; TLS</div>
-            <div class="pillar-desc">Microsecond DNS/SNI/HTTP/SSH inspection with 2 KiB split-packet reassembly, bounded worker pool &amp; live OpenSSL X.509 certificate verification.</div>
-          </div>
-        </div>
-        <div class="pillar-card">
-          <div class="pillar-icon pill-emerald">⬡</div>
-          <div>
-            <div class="pillar-title">Interactive Process Forensics</div>
-            <div class="pillar-desc">/proc lineage, ELF SHA-256, dpkg/rpm integrity, browser tab attribution, and free-range draggable &amp; branch-collapsible SVG flow graphs.</div>
-          </div>
-        </div>
-        <div class="pillar-card">
-          <div class="pillar-icon pill-cyan">◈</div>
-          <div>
-            <div class="pillar-title">Self-Aware Hardening &amp; Twin</div>
-            <div class="pillar-desc">43 cross-distro checks, persistence hunter, automatic Docker/VPN/NVIDIA guardrails, Dual-PQC rollback snapshots &amp; continuous self-healing.</div>
-          </div>
-        </div>
-        <div class="pillar-card">
-          <div class="pillar-icon pill-amber">⌕</div>
-          <div>
-            <div class="pillar-title">PrivEsc &amp; SUID Audit Scanner</div>
-            <div class="pillar-desc">Detects GTFOBins SUID/SGID escapes, dangerous Linux capabilities, root-owned userspace executables, systemd targets &amp; risky sudoers rules.</div>
-          </div>
-        </div>
-        <div class="pillar-card">
-          <div class="pillar-icon pill-emerald">🔒</div>
-          <div>
-            <div class="pillar-title">CNSA 2.0 PQC &amp; Polkit Guard</div>
-            <div class="pillar-desc">ML-KEM-1024 + X448, ML-DSA-87 + SLH-DSA-SHA2-256f, zero-cache Polkit auth_admin, single-use console nonces &amp; exact-port CSRF checks.</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 4. ENTERPRISE STABILITY & CROW INNOVATIONS LICENSE FOOTER -->
-      <div class="about-footer-card">
-        <div class="about-footer-top">
-          Enterprise Stability &amp; Security Guarantees: &nbsp;100% Local Offline Engine (zero cloud telemetry) &nbsp;·&nbsp; Verdict-First Fail-Safe NFQUEUE &nbsp;·&nbsp; Workload-Guarded Self-Healing &amp; Instant Dual-PQC Rollback
-        </div>
-        <div class="about-footer-lic mono">
-          Copyright (C) 2026 CROW Innovations (<a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">https://CROWinnovations.com</a>) &nbsp;|&nbsp; License: GNU General Public License v3.0 (GPL-3.0) — Provided "AS IS" without warranty &nbsp;|&nbsp; Maintained by CROW Innovations (<a class="cyan" href="https://github.com/CROWInnovations" target="_blank" rel="noreferrer">https://github.com/CROWInnovations</a>)
-        </div>
+      <!-- 4. SLIM EXECUTIVE SIGNATURE & LICENSE LINE -->
+      <div class="about-slim-footer">
+        <span>100% Local Offline Engine (zero telemetry) &nbsp;·&nbsp; Fail-Safe NFQUEUE &nbsp;·&nbsp; Dual-PQC Signed Rollbacks</span>
+        <span class="mono">Copyright © 2026 <a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations</a> &nbsp;·&nbsp; GPL-3.0 &nbsp;·&nbsp; <a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">GitHub</a></span>
       </div>
     </section>
   </main>

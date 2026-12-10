@@ -55,7 +55,7 @@ VAR_LOG_DIR="${SECUREPC_VAR_LOG}"
 cmd="${1:-status}"
 
 case "${cmd}" in
-    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|allow-temp|block|console|dashboard|ui|tray|forensics|privesc|suid|db-verify|db-rekey|update|--update|-u|self-update|upgrade|check-update|--check-update|update-lists|version|-v|--version|-V|-h|--help|help)
+    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|unallow|allow-temp|ignore|unignore|log-policy|log-rotate-now|block|console|dashboard|ui|tray|forensics|privesc|suid|db-verify|db-rekey|update|--update|-u|self-update|upgrade|check-update|--check-update|update-lists|version|-v|--version|-V|-h|--help|help)
         ;;
     *)
         if command -v print_securepc_banner >/dev/null 2>&1; then
@@ -77,7 +77,7 @@ case "${cmd}" in
     status)
         ACTIVE_BE="$(securepc_get_active_backend)"
         echo "=== [1] SecurePC Services & Active Firewall Engine ==="
-        echo "  - Version:            v${SECUREPC_VERSION:-2.2.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        echo "  - Version:            v${SECUREPC_VERSION:-2.3.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
         if [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ]; then
             if [ "${ALLOW_LAN_INBOUND:-1}" = "1" ]; then
                 _in_pol="DEFAULT-DROP (LAN: allow-unicast | Public TCP: ${INBOUND_PUBLIC_TCP_PORTS:-none} | Public UDP: ${INBOUND_PUBLIC_UDP_PORTS:-none})"
@@ -92,6 +92,7 @@ case "${cmd}" in
         if command -v systemctl >/dev/null 2>&1; then
             echo "  - Firewall Unit:      $(systemctl is-active securepc-firewall.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-firewall.service 2>/dev/null || echo disabled))"
             echo "  - Monitor Daemon:     $(systemctl is-active securepc-monitor.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-monitor.service 2>/dev/null || echo disabled))"
+            echo "  - Access Engine:      $(systemctl is-active securepc-access-engine.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-access-engine.service 2>/dev/null || echo disabled))"
             echo "  - GeoIP Auto-Timer:   $(systemctl is-active securepc-geoip-update.timer 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-geoip-update.timer 2>/dev/null || echo disabled))"
         fi
         echo ""
@@ -273,19 +274,70 @@ else:
         ;;
 
     allow)
-        if [ "$#" -lt 2 ]; then
-            echo "Usage: sudo securepc allow <IP_OR_CIDR>" >&2
+        shift
+        if [ "$#" -lt 1 ]; then
+            echo "Usage: sudo securepc allow <IP_CIDR_PORT_OR_DOMAIN> [NOTE]" >&2
             exit 1
         fi
-        NORM_CIDR="$(/usr/bin/python3 -I -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1].strip(), strict=False); min_p=48 if n.version==6 else 16; assert not n.is_unspecified and n.prefixlen>=min_p, f"Refusing overly broad CIDR {n} (min /{min_p})"; print(n)' "$2")"
-        run_root sh -c '
-            mkdir -p "'"${SECUREPC_CONF_DIR}"'"
-            touch "'"${SECUREPC_CONF_DIR}/allowlist-ips.txt"'"
-            grep -qxF "'"${NORM_CIDR}"'" "'"${SECUREPC_CONF_DIR}/allowlist-ips.txt"'" || printf "%s\n" "'"${NORM_CIDR}"'" >> "'"${SECUREPC_CONF_DIR}/allowlist-ips.txt"'"
-        '
-        echo "Added ${NORM_CIDR} to ${SECUREPC_CONF_DIR}/allowlist-ips.txt. Reloading firewall..."
-        run_root "${SECUREPC_BIN_DIR}/enable-securepc-firewall.sh" --quiet
-        echo "Done."
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" allow "$@" || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    unallow)
+        shift
+        if [ "$#" -lt 1 ]; then
+            echo "Usage: sudo securepc unallow [IP|DOMAIN|TEMP] <TARGET>" >&2
+            exit 1
+        fi
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" unallow "$@" || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    ignore)
+        shift
+        if [ "$#" -lt 3 ]; then
+            echo "Usage: sudo securepc ignore <PROC_TARGET|DOMAIN|IP> <PROCESS|*> <TARGET> [NOTE]" >&2
+            exit 1
+        fi
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" ignore "$@" || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    unignore)
+        shift
+        if [ "$#" -lt 1 ]; then
+            echo "Usage: sudo securepc unignore <RULE_ID_OR_TARGET>" >&2
+            exit 1
+        fi
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" unignore "$@" || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    log-policy)
+        shift
+        if [ "$#" -lt 3 ]; then
+            echo "Usage: sudo securepc log-policy <MAX_SIZE_MB> <RETENTION_DAYS> <MAX_ROTATIONS> [COMPRESS_0_OR_1]" >&2
+            exit 1
+        fi
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" log-policy "$@" || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    log-rotate-now)
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" log-rotate-now || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
         ;;
 
     block)
@@ -629,11 +681,11 @@ print(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", errors="replace"))
         ;;
 
     ack|clear-alerts)
-        run_root truncate -s 0 \
-            "${VAR_LOG_DIR}/unread-alerts.log" \
-            "${VAR_LOG_DIR}/unread-non-us.log" 2>/dev/null || true
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" ack || true)"
         rm -f "${HOME:-/nonexistent}/.cache/securepc/"*.cursor 2>/dev/null || true
-        echo "Unread critical blocked alerts and Non-US login queues cleared. Historical audit logs remain intact."
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic
         ;;
 
     update|--update|-u|self-update|upgrade)
@@ -681,7 +733,7 @@ print(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", errors="replace"))
         ;;
 
     version|-v|--version|-V)
-        echo "SecurePC v${SECUREPC_VERSION:-2.2.0}"
+        echo "SecurePC v${SECUREPC_VERSION:-2.3.0}"
         exit 0
         ;;
 
@@ -715,7 +767,12 @@ Commands:
   non-us [N]                Show Non-US traffic summary & unread login flags
   blocked [N]               Show blocked connection attempts (Public SSH, CN, RU, IR, ME, DoH)
   connections [N]           Show recent tracked network connections across all protocols
-  allow <IP_OR_CIDR>        Add IP/CIDR to /etc/securepc/allowlist-ips.txt & reload
+  allow <TARGET> [NOTE]     Whitelist an IP/CIDR, IP:Port, or Domain & reload firewall/DPI
+  unallow <TARGET>          Remove an IP/CIDR, Domain, or Temp entry from the Whitelist
+  ignore <SCOPE> <PROC> <T> Mute repeating alert badges while keeping enforcement & SQLCipher logs
+  unignore <ID_OR_TARGET>   Remove an Ignore suppression rule & restore normal alert badges
+  log-policy <MB> <DAYS> <N> Configure SecurePC Software Log max size & rollover retention (default 90d)
+  log-rotate-now            Trigger immediate SecurePC log rollover & expired archive prune
   block <IP_OR_DOMAIN>      Add IP/CIDR or domain to /etc/securepc/blocklist-* & reload
   ack                       Clear unread critical alerts & Non-US queues (requires sudo)
   update [--check|--force]  Check GitHub & update installed SecurePC if newer (alias: --update, -u)

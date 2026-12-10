@@ -38,9 +38,12 @@ ADMIN_HELPER = (
     else os.path.join(SCRIPT_DIR, "securepc-admin-helper")
 )
 
-ALLOWED_ADMIN_ACTIONS = {
+ALLOWED_ADMIN_ACTIONS = {  # SECUREPC_WHITELIST_COLS_PATCH_V3
     "block",
     "allow",
+    "unallow",
+    "ignore",  # SECUREPC_IGNORED_TAB_PATCH_V4
+    "unignore",
     "allow-temp",
     "ack",
     "freeze-pid",
@@ -378,8 +381,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             params = {k: v[0] for k, v in qp.items() if k != "token" and v}
             self._send_json(200, ipc_call("hardening_scan", params, timeout=25.0))
             return
-        if path == "/api/v1/twin":
+        if path in ("/api/v1/twin", "/api/v1/access"):  # SECUREPC_ACCESS_ANALYTICS_PATCH_V7
             params = {k: v[0] for k, v in qp.items() if k != "token" and v}
+            if path == "/api/v1/access" and "access_op" not in params:
+                params["access_op"] = "query"
             self._send_json(200, ipc_call("system_twin", params, timeout=20.0))
             return
         if path == "/api/v1/update_check":

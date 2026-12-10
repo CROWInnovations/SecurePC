@@ -195,7 +195,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "2.2.0",
+        version: str = "2.3.0",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
     ):
         self.sock_path = sock_path
@@ -234,6 +234,7 @@ class SecurePCIPCServer:
         self._twin_profile: str = "auto"
         self._remediate_mgr = HardeningRemediationManager(vault=vault) if vault else None
         self._enable_twin_loop: bool = os.geteuid() == 0
+        self._daemon_started_epoch: float = time.time()  # SECUREPC_ABOUT_REDESIGN_PATCH_V6
 
     def start(self) -> None:
         self._running = True
@@ -265,6 +266,12 @@ class SecurePCIPCServer:
         self._srv_sock.listen(32)
         self._srv_sock.settimeout(1.0)
 
+        # SECUREPC_LIVE_SCANNER_PATCH_V5: Pre-warm live ring buffers from SQLCipher so service restarts never blank Live Connections
+        try:
+            self._prewarm_recent_buffers()
+        except Exception:
+            pass
+
         threading.Thread(target=self._accept_loop, daemon=True, name="spc-ipc-accept").start()
         threading.Thread(target=self._rate_sampler_loop, daemon=True, name="spc-rate-sampler").start()
         if self._enable_twin_loop:
@@ -283,6 +290,186 @@ class SecurePCIPCServer:
                 os.unlink(self.sock_path)
             except Exception:
                 pass
+
+    # SECUREPC_LIVE_SCANNER_PATCH_V5: Pre-warm from SQLCipher + merge currently-ESTABLISHED sockets
+    @staticmethod
+    def _split_ss_endpoint(ep: str) -> tuple[str, int]:
+        s = ep.strip()
+        if s.startswith("[") and "]:" in s:
+            addr, prt = s[1:].rsplit("]:", 1)
+        elif ":" in s:
+            addr, prt = s.rsplit(":", 1)
+        else:
+            addr, prt = s, "0"
+        if "%" in addr:
+            addr = addr.split("%", 1)[0]
+        if addr.lower().startswith("::ffff:"):
+            addr = addr[7:]
+        return addr, (int(prt) if prt.isdigit() else 0)
+
+    def _record_lan_peer_unlocked(self, ev: dict[str, Any]) -> None:
+        peer = ev.get("src_ip", "") if ev.get("direction") == "INBOUND" else ev.get("dst_ip", "")
+        if peer and not peer.startswith("127.") and peer != "::1":
+            p = self._lan_peers.get(peer, {"ip": peer, "hits": 0, "services": [], "containers": []})
+            p["hits"] = int(p.get("hits", 0)) + 1
+            p["last_seen"] = ev.get("ts_iso", "")
+            p["last_direction"] = ev.get("direction", "OUTBOUND")
+            p["last_port"] = ev.get("dst_port", 0)
+            p["last_proto"] = ev.get("proto", "TCP")
+            p["last_software"] = ev.get("software", "")
+            svc = ev.get("service", "")
+            if svc and svc not in p["services"] and len(p["services"]) < 6:
+                p["services"].append(svc)
+            cname = ev.get("container_name", "")
+            if cname and cname not in p["containers"] and len(p["containers"]) < 6:
+                p["containers"].append(cname)
+            self._lan_peers[peer] = p
+            if len(self._lan_peers) > 128:
+                oldest = next(iter(self._lan_peers))
+                self._lan_peers.pop(oldest, None)
+
+    def _prewarm_recent_buffers(self) -> None:
+        if not self.db:
+            return
+        ig_rules = self._load_ignore_rules()
+        r_pub = self.db.query_events(scope="PUBLIC", limit=90, offset=0)
+        r_all = self.db.query_events(limit=180, offset=0)
+        by_id: dict[Any, dict[str, Any]] = {}
+        for item in list(r_pub.get("events", [])) + list(r_all.get("events", [])):
+            if item.get("scope") == "LOOPBACK":
+                continue
+            eid = item.get("id")
+            if eid not in by_id:
+                ev_c = dict(item)
+                if ig_rules:
+                    m_ig = self._match_ignore_rule_for_ev(ev_c, ig_rules)
+                    if m_ig is not None:
+                        ev_c["ignored_rule_id"] = str(m_ig.get("id", ""))
+                by_id[eid] = ev_c
+        ordered = sorted(by_id.values(), key=lambda r: float(r.get("ts_epoch") or 0.0))
+        with self._lock:
+            for ev_c in ordered[-260:]:
+                self._recent_events.appendleft(ev_c)
+                if ev_c.get("scope") == "LAN":
+                    self._recent_lan.appendleft(ev_c)
+                    self._record_lan_peer_unlocked(ev_c)
+
+    def _collect_established_flows(self) -> list[dict[str, Any]]:
+        now = time.time()
+        cache = getattr(self, "_estab_cache", None)
+        if cache and (now - cache[0]) < 2.0:
+            return cache[1]
+
+        listen_ports: set[tuple[str, int]] = set()
+        for l_rec in collect_listening_sockets():
+            listen_ports.add((str(l_rec.get("proto", "TCP")).upper(), int(l_rec.get("port") or 0)))
+
+        # Map known recent peer_ip -> domain/cert so established sockets inherit resolved domain names
+        known_dom: dict[str, tuple[str, str]] = {}
+        with self._lock:
+            for rev in self._recent_events:
+                rip = str(rev.get("dst_ip") or "")
+                rdom = str(rev.get("domain") or "")
+                if rip and rdom and rdom not in ("—", "unknown", "private-lan.local"):
+                    known_dom.setdefault(rip, (rdom, str(rev.get("cert_summary") or "no-tls-cert")))
+
+        ig_rules = self._load_ignore_rules()
+        re_u = re.compile(r'\("([^"]+)",pid=(\d+),fd=\d+\)')
+        pid_snaps: dict[int, Optional[dict[str, Any]]] = {}
+        ts_iso = time.strftime("%Y-%m-%d %H:%M:%S EST", time.localtime(now))
+        flows: list[dict[str, Any]] = []
+
+        try:
+            res = subprocess.run(["ss", "-tunp", "state", "established"], capture_output=True, text=True, timeout=1.5)
+            for idx, line in enumerate(res.stdout.splitlines()[1:], 1):
+                parts = line.split()
+                if len(parts) < 5:
+                    continue
+                proto = parts[0].upper()
+                loc_ip, loc_port = self._split_ss_endpoint(parts[3])
+                rem_ip, rem_port = self._split_ss_endpoint(parts[4])
+                if not loc_ip or not rem_ip:
+                    continue
+                if loc_ip.startswith("127.") or rem_ip.startswith("127.") or loc_ip == "::1" or rem_ip == "::1":
+                    continue
+
+                is_in = (proto, loc_port) in listen_ports and (proto, rem_port) not in listen_ports
+                if is_in:
+                    direction = "INBOUND"
+                    src_ip, src_port, dst_ip, dst_port = rem_ip, rem_port, loc_ip, loc_port
+                    peer_ip = src_ip
+                else:
+                    direction = "OUTBOUND"
+                    src_ip, src_port, dst_ip, dst_port = loc_ip, loc_port, rem_ip, rem_port
+                    peer_ip = dst_ip
+
+                try:
+                    ip_o = ipaddress.ip_address(peer_ip)
+                    is_pub = ip_o.is_global and not (ip_o.is_private or ip_o.is_loopback or ip_o.is_link_local)
+                except ValueError:
+                    is_pub = False
+                scope = "PUBLIC" if is_pub else "LAN"
+
+                m = re_u.search(line)
+                proc_comm = m.group(1) if m else "netstack"
+                pid = int(m.group(2)) if m else 0
+                if pid > 0 and pid not in pid_snaps:
+                    pid_snaps[pid] = read_proc_snapshot(pid, deep=False)
+                snap = pid_snaps.get(pid) if pid > 0 else None
+
+                cc = "LAN"
+                c_label = "LAN (Private Network)"
+                if is_pub and self.geo_db:
+                    try:
+                        g = self.geo_db.lookup_ip(peer_ip) or {}
+                        cc = str(g.get("country_code") or "US").upper()
+                        c_name = str(g.get("country_name") or COUNTRY_NAMES.get(cc, cc))
+                        c_label = f"{cc} ({c_name})"
+                    except Exception:
+                        cc, c_label = "US", "US (United States)"
+
+                dom, cert_s = known_dom.get(peer_ip, ("private-lan.local" if scope == "LAN" else "—", "no-tls-cert"))
+                ev_obj: dict[str, Any] = {
+                    "id": -900000 - idx,
+                    "active_socket": True,
+                    "ts_epoch": now,
+                    "ts_iso": ts_iso,
+                    "direction": direction,
+                    "scope": scope,
+                    "verdict": "ALLOWED",
+                    "category": "ESTABLISHED",
+                    "country_cc": cc,
+                    "country_label": c_label,
+                    "proto": proto,
+                    "src_ip": src_ip,
+                    "src_port": src_port,
+                    "dst_ip": dst_ip,
+                    "dst_port": dst_port,
+                    "iface": "",
+                    "domain": dom,
+                    "cert_summary": cert_s,
+                    "pid": pid,
+                    "ppid": int(snap["ppid"]) if snap and snap.get("ppid") else 0,
+                    "uid": int(snap["uid"]) if snap and snap.get("uid") is not None else 0,
+                    "user": snap["user"] if snap else "root",
+                    "service": snap["service"] if snap else proc_comm,
+                    "software": proc_comm if proc_comm != "netstack" else (snap["comm"] if snap else "kernel"),
+                    "binary": snap["exe"] if snap else "",
+                    "sha256": "",
+                    "container_name": (snap["container"].get("name", "") if snap and snap.get("container") else ""),
+                    "cmdline": snap["cmdline"] if snap else "",
+                    "note": "Active ESTABLISHED connection",
+                }
+                if ig_rules:
+                    m_ig = self._match_ignore_rule_for_ev(ev_obj, ig_rules)
+                    if m_ig is not None:
+                        ev_obj["ignored_rule_id"] = str(m_ig.get("id", ""))
+                flows.append(ev_obj)
+        except Exception:
+            pass
+
+        self._estab_cache = (now, flows)
+        return flows
 
     def publish_event(self, ev: dict[str, Any]) -> None:
         """Record an event in memory ring buffers and push to all live subscribers."""
@@ -400,7 +587,272 @@ class SecurePCIPCServer:
                     return
                 time.sleep(1.0)
 
+    # SECUREPC_BLOCKS_ALLOW_PATCH_V2: Read-only unread alert queue parser (never mutates SQLCipher events.db)
+    _RE_ALERT_HDR = re.compile(
+        r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<tag>[^\]]+)\]\s+COUNTRY=\"(?P<country>[^\"]*)\"\s+"
+        r"PROTO=(?P<proto>\S+)\s+PORT=(?P<port>\d+)\s+"
+        r"\(SRC=(?P<src_ip>[^:\s)]+):(?P<src_port>\d+)\s*->\s*DST=(?P<dst_ip>[^:\s)]+):(?P<dst_port>\d+)\)\s+"
+        r"DOMAIN=\"(?P<domain>[^\"]*)\"(?P<rest>.*)$"
+    )
+    _RE_KV_IF = re.compile(r"\(IF=([^)\s]+)\)")
+    _RE_KV_CERT = re.compile(r'CERT="([^"]*)"')
+    _RE_KV_PID = re.compile(r"\bPID=(\d+)")
+    _RE_KV_PPID = re.compile(r"\bPPID=(\d+)")
+    _RE_KV_USER = re.compile(r"\bUSER=(\S+)")
+    _RE_KV_BIN = re.compile(r"\bBINARY=(\S+)")
+    _RE_KV_CMD = re.compile(r'\bCMD="([^"]*)"')
+    _RE_KV_SVC_ALERT = re.compile(r"\bSERVICE=(\S+)")
+    _RE_KV_SVC_NONUS = re.compile(r"\bSERVICE=(.+?)\s+USER=")
+
+    @staticmethod
+    def _parse_log_ts(ts_raw: str) -> tuple[float, str]:
+        s = ts_raw.strip()
+        for tz_tok in (" EST", " EDT", " UTC"):
+            if s.endswith(tz_tok):
+                s = s[: -len(tz_tok)].strip()
+                break
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                struct_t = time.strptime(s.split(".")[0], "%Y-%m-%d %H:%M:%S")
+                frac = float("0." + s.split(".")[1]) if "." in s else 0.0
+                ep = time.mktime(struct_t) + frac
+                iso = time.strftime("%Y-%m-%dT%H:%M:%S", struct_t)
+                return ep, iso
+            except Exception:
+                continue
+        return 0.0, ts_raw.strip()
+
+    @classmethod
+    def _parse_unread_line(cls, line: str, is_non_us: bool, seq_idx: int) -> Optional[dict[str, Any]]:
+        s = line.strip()
+        if not s:
+            return None
+        m = cls._RE_ALERT_HDR.match(s)
+        if not m:
+            return None
+        ts_ep, ts_iso = cls._parse_log_ts(m.group("ts"))
+        tag = m.group("tag")
+        country_label = m.group("country")
+        cc = country_label.split(" ", 1)[0].strip().upper()
+        if cc == "LAN" or len(cc) > 3:
+            cc = "LAN" if "LAN" in country_label.upper() else cc[:2]
+        proto = m.group("proto").upper()
+        src_ip = m.group("src_ip")
+        src_port = int(m.group("src_port"))
+        dst_ip = m.group("dst_ip")
+        dst_port = int(m.group("dst_port"))
+        domain = m.group("domain")
+        rest = m.group("rest") or ""
+
+        if is_non_us or tag.startswith("NON-US"):
+            verdict = "FLAGGED"
+            direction = "OUTBOUND"
+            category = tag
+        else:
+            verdict = "BLOCKED"
+            if "INBOUND" in tag or "UNSOLICITED-IN" in tag:
+                direction = "INBOUND"
+            else:
+                direction = "OUTBOUND"
+            category = tag.split(":", 1)[1] if ":" in tag else tag
+
+        scope = "LAN" if (cc == "LAN" or domain == "private-lan.local") else "PUBLIC"
+        if scope == "PUBLIC":
+            try:
+                ip_o = ipaddress.ip_address(src_ip if direction == "INBOUND" else dst_ip)
+                if ip_o.is_private or ip_o.is_link_local or ip_o.is_loopback:
+                    scope = "LAN"
+            except ValueError:
+                pass
+
+        m_if = cls._RE_KV_IF.search(rest)
+        iface = m_if.group(1) if m_if else ""
+        m_cert = cls._RE_KV_CERT.search(rest)
+        cert_summary = m_cert.group(1) if m_cert else "no-tls-cert"
+        m_pid = cls._RE_KV_PID.search(rest)
+        pid = int(m_pid.group(1)) if m_pid else 0
+        m_ppid = cls._RE_KV_PPID.search(rest)
+        ppid = int(m_ppid.group(1)) if m_ppid else 0
+        m_user = cls._RE_KV_USER.search(rest)
+        user = m_user.group(1) if m_user else "root"
+        m_bin = cls._RE_KV_BIN.search(rest)
+        binary = m_bin.group(1) if m_bin else ""
+        m_cmd = cls._RE_KV_CMD.search(rest)
+        cmdline = m_cmd.group(1) if m_cmd else ""
+
+        service = ""
+        software = ""
+        if is_non_us:
+            m_sn = cls._RE_KV_SVC_NONUS.search(rest)
+            raw_svc = m_sn.group(1).strip() if m_sn else ""
+            if "(" in raw_svc and raw_svc.endswith(")"):
+                service, sw = raw_svc.rsplit("(", 1)
+                service = service.strip()
+                software = sw[:-1].strip()
+            else:
+                service = raw_svc
+                software = raw_svc
+        else:
+            m_sa = cls._RE_KV_SVC_ALERT.search(rest)
+            service = m_sa.group(1).strip() if m_sa else ""
+            software = os.path.basename(binary) if binary and "/" in binary else (binary or service)
+
+        return {
+            "id": -seq_idx,
+            "queue_only": True,
+            "ts_epoch": ts_ep,
+            "ts_iso": ts_iso,
+            "direction": direction,
+            "scope": scope,
+            "verdict": verdict,
+            "category": category,
+            "country_cc": cc,
+            "country_label": country_label,
+            "proto": proto,
+            "src_ip": src_ip,
+            "src_port": src_port,
+            "dst_ip": dst_ip,
+            "dst_port": dst_port,
+            "iface": iface,
+            "domain": domain,
+            "cert_summary": cert_summary,
+            "pid": pid,
+            "ppid": ppid,
+            "uid": 0,
+            "user": user,
+            "service": service,
+            "software": software or service or "kernel",
+            "binary": binary,
+            "sha256": "",
+            "container_name": "docker" if "docker" in service.lower() else "",
+            "cmdline": cmdline,
+            "note": f"Unread alert queue ({tag})",
+            "row_hash": "",
+        }
+
+    def _load_unread_queue_events(self) -> list[dict[str, Any]]:
+        sig: list[tuple[str, int, int]] = []
+        for p in (self.unread_log_path, self.unread_non_us_path):
+            try:
+                st = os.stat(p)
+                sig.append((p, int(st.st_mtime_ns), int(st.st_size)))
+            except OSError:
+                sig.append((p, 0, 0))
+        sig_t = tuple(sig)
+        cache = getattr(self, "_unread_queue_cache", None)
+        if cache and cache[0] == sig_t:
+            return cache[1]
+
+        parsed: list[dict[str, Any]] = []
+        seq = 1
+        for p, is_non_us in ((self.unread_log_path, False), (self.unread_non_us_path, True)):
+            if not os.path.isfile(p):
+                continue
+            try:
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        rec = self._parse_unread_line(line, is_non_us=is_non_us, seq_idx=seq)
+                        if rec is not None:
+                            parsed.append(rec)
+                            seq += 1
+            except Exception:
+                pass
+        parsed.sort(key=lambda r: float(r.get("ts_epoch") or 0.0), reverse=True)
+        self._unread_queue_cache = (sig_t, parsed)
+        return parsed
+
+    # SECUREPC_IGNORED_TAB_PATCH_V4: Mtime-cached ignore rules loader & event matcher
+    def _load_ignore_rules(self) -> list[dict[str, Any]]:
+        ig_p = os.path.join(self.conf_dir, "ignore-rules.json")
+        try:
+            st = os.stat(ig_p)
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return []
+        cache = getattr(self, "_ignore_rules_cache", None)
+        if cache and cache[0] == sig:
+            return cache[1]
+        rules: list[dict[str, Any]] = []
+        try:
+            with open(ig_p, "r", encoding="utf-8", errors="replace") as rf:
+                raw = json.load(rf)
+            if isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict) and item.get("id") and item.get("target"):
+                        rc = dict(item)
+                        if str(rc.get("target_kind", "")).upper() == "IP":
+                            try:
+                                rc["_net"] = ipaddress.ip_network(str(rc["target"]), strict=False)
+                            except ValueError:
+                                rc["_net"] = None
+                        rules.append(rc)
+        except Exception:
+            rules = []
+        self._ignore_rules_cache = (sig, rules)
+        return rules
+
+    @staticmethod
+    def _match_ignore_rule_for_ev(ev: dict[str, Any], rules: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if not rules:
+            return None
+        sw_l = str(ev.get("software") or "").strip().lower()
+        svc_l = str(ev.get("service") or "").strip().lower()
+        bin_l = os.path.basename(str(ev.get("binary") or "")).strip().lower()
+        dom_l = str(ev.get("domain") or "").split(" [cert:")[0].split(" (via ")[0].strip().lower().lstrip("*.").strip(".")
+        prt_s = str(ev.get("dst_port") or "").strip()
+        src_ip = str(ev.get("src_ip") or "").strip()
+        dst_ip = str(ev.get("dst_ip") or "").strip()
+        peer_ip = src_ip if ev.get("direction") == "INBOUND" else dst_ip
+
+        is_orphan_idle = sw_l in ("<idle>", "idle", "netstack", "kernel", "kernel.net", "unknown", "")
+        for r in rules:
+            r_proc = str(r.get("process", "*")).strip().lower()
+            r_kind = str(r.get("target_kind", "")).strip().upper()
+            if r_proc and r_proc != "*" and r_proc not in (sw_l, svc_l, bin_l):
+                if not (is_orphan_idle and r_kind == "DOMAIN" and dom_l):
+                    continue
+            r_port = str(r.get("port", "")).strip()
+            if r_port and r_port != prt_s:
+                continue
+            r_kind = str(r.get("target_kind", "")).strip().upper()
+            r_tgt = str(r.get("target", "")).strip().lower()
+            if r_kind == "DOMAIN":
+                if dom_l and (dom_l == r_tgt or dom_l.endswith("." + r_tgt)):
+                    return r
+            else:
+                net_o = r.get("_net")
+                if net_o is not None:
+                    for cand in (peer_ip, dst_ip, src_ip):
+                        if not cand:
+                            continue
+                        try:
+                            if ipaddress.ip_address(cand) in net_o:
+                                return r
+                        except ValueError:
+                            pass
+                elif r_tgt and r_tgt in (peer_ip.lower(), dst_ip.lower()):
+                    return r
+        return None
+
+    @staticmethod
+    def _public_ignore_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{k: v for k, v in r.items() if not str(k).startswith("_")} for r in rules]
+
     def _count_unread_alerts(self) -> tuple[int, int, int]:
+        rules = self._load_ignore_rules()
+        if rules:
+            out_blk = in_blk = non_us = 0
+            for qev in self._load_unread_queue_events():
+                if self._match_ignore_rule_for_ev(qev, rules) is not None:
+                    continue
+                if qev.get("verdict") == "FLAGGED":
+                    non_us += 1
+                elif qev.get("direction") == "INBOUND":
+                    in_blk += 1
+                else:
+                    out_blk += 1
+            return out_blk, in_blk, non_us
+
         out_blk = 0
         in_blk = 0
         non_us = 0
@@ -423,6 +875,134 @@ class SecurePCIPCServer:
         except Exception:
             pass
         return out_blk, in_blk, non_us
+
+    # SECUREPC_ABOUT_REDESIGN_PATCH_V6: Read-only cached installation, SQLCipher DB size & disk telemetry
+    def _get_install_and_storage_telemetry(self) -> dict[str, Any]:
+        import platform
+
+        now = time.time()
+        cache = getattr(self, "_sys_meta_cache", None)
+        if cache and (now - cache[0]) < 15.0:
+            meta_cached = dict(cache[1])
+            meta_cached["daemon_uptime_sec"] = max(1, int(now - self._daemon_started_epoch))
+            return meta_cached
+
+        log_dir = os.path.dirname(self.unread_log_path) or "/var/log/securepc"
+        db_path = getattr(self.db, "db_path", os.path.join(log_dir, "events.db")) if self.db else os.path.join(log_dir, "events.db")
+
+        db_main_b = 0
+        db_wal_b = 0
+        db_shm_b = 0
+        for p, slot in ((db_path, "main"), (db_path + "-wal", "wal"), (db_path + "-shm", "shm")):
+            try:
+                sz = int(os.stat(p).st_size)
+                if slot == "main":
+                    db_main_b = sz
+                elif slot == "wal":
+                    db_wal_b = sz
+                else:
+                    db_shm_b = sz
+            except OSError:
+                pass
+        db_total_b = db_main_b + db_wal_b + db_shm_b
+
+        log_total_b = 0
+        log_files_cnt = 0
+        try:
+            for entry in os.scandir(log_dir):
+                if entry.is_file(follow_symlinks=False):
+                    log_files_cnt += 1
+                    log_total_b += int(entry.stat(follow_symlinks=False).st_size)
+        except OSError:
+            pass
+
+        backups_cnt = 0
+        b_root = "/var/lib/securepc/backups"
+        if os.path.isdir(b_root):
+            try:
+                backups_cnt = sum(1 for e in os.scandir(b_root) if e.is_dir(follow_symlinks=False))
+            except OSError:
+                pass
+
+        # Immutable initial install epoch via statx (%W) cached once per daemon lifetime
+        install_ep = getattr(self, "_cached_install_epoch", None)
+        if install_ep is None:
+            cand_eps: list[int] = []
+            try:
+                pr = subprocess.run(
+                    ["stat", "-c", "%W", "/usr/local/lib/securepc", "/var/lib/securepc", self.conf_dir],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                )
+                for tok in pr.stdout.split():
+                    if tok.isdigit() and int(tok) > 946684800:
+                        cand_eps.append(int(tok))
+            except Exception:
+                pass
+            if not cand_eps:
+                for p in ("/usr/local/lib/securepc", "/var/lib/securepc", self.conf_dir):
+                    try:
+                        cand_eps.append(int(os.stat(p).st_ctime))
+                    except OSError:
+                        pass
+            install_ep = min(cand_eps) if cand_eps else int(self._daemon_started_epoch)
+            self._cached_install_epoch = install_ep
+
+        core_ver_ep = 0
+        latest_patch_ep = 0
+        try:
+            core_ver_ep = int(os.stat("/usr/local/lib/securepc/VERSION").st_mtime)
+        except OSError:
+            pass
+        for d_chk in ("/usr/local/lib/securepc/bin", "/usr/local/lib/securepc/web"):
+            try:
+                for entry in os.scandir(d_chk):
+                    if entry.is_file(follow_symlinks=False):
+                        mt = int(entry.stat(follow_symlinks=False).st_mtime)
+                        if mt > latest_patch_ep:
+                            latest_patch_ep = mt
+            except OSError:
+                pass
+
+        os_pretty = "Linux"
+        if os.path.isfile("/etc/os-release"):
+            try:
+                with open("/etc/os-release", "r", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        if ln.startswith("PRETTY_NAME="):
+                            os_pretty = ln.split("=", 1)[1].strip().strip('"')
+                            break
+            except Exception:
+                pass
+
+        fmt_d = lambda ep: time.strftime("%b %d, %Y", time.localtime(ep)) if ep > 0 else "—"
+        fmt_dt = lambda ep: time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(ep)) if ep > 0 else "—"
+
+        eff_upd_ep = max(core_ver_ep, latest_patch_ep)
+        meta = {
+            "db_path": db_path,
+            "db_total_bytes": db_total_b,
+            "db_main_bytes": db_main_b,
+            "db_wal_bytes": db_wal_b,
+            "log_dir": log_dir,
+            "log_total_bytes": log_total_b,
+            "log_files_count": log_files_cnt,
+            "backups_count": backups_cnt,
+            "install_epoch": install_ep,
+            "install_date_short": fmt_d(install_ep),
+            "install_datetime": fmt_dt(install_ep),
+            "core_update_datetime": fmt_dt(core_ver_ep),
+            "last_update_date_short": fmt_d(eff_upd_ep),
+            "last_update_datetime": fmt_dt(eff_upd_ep),
+            "daemon_started_datetime": fmt_dt(int(self._daemon_started_epoch)),
+            "daemon_uptime_sec": max(1, int(now - self._daemon_started_epoch)),
+            "kernel_release": platform.release(),
+            "os_pretty": os_pretty,
+            "hostname": socket.gethostname(),
+        }
+        self._sys_meta_cache = (now, meta)
+        return meta
 
     def _build_compact_status(self) -> dict[str, Any]:
         out_blk, in_blk, non_us = self._count_unread_alerts()
@@ -474,8 +1054,37 @@ class SecurePCIPCServer:
             "active_tags": (h_rep.get("platform_twin", {}).get("active_tags", []) if h_rep else []),
             "db_counts": self.db.get_summary_counts() if self.db else {},
             "temp_rules": self.db.list_active_temp_rules() if self.db else [],
+            "last_ack_epoch": self._read_last_ack_epoch(),
+            "whitelist_count": self._count_whitelist_files(),
+            "ignored_rules_count": len(self._load_ignore_rules()),
+            "active_login_sessions": sum(
+                1 for ef in getattr(self, "_estab_cache", (0, []))[1]
+                if ef.get("direction") == "INBOUND" and ef.get("dst_port") in (22, 3389)
+            ),
             **extra,
         }
+
+    def _read_last_ack_epoch(self) -> float:
+        p = getattr(self, "_ack_state_path", "/var/lib/securepc/last_ack_state.json")
+        if not os.path.isfile(p):
+            return 0.0
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                return float(json.load(fh).get("last_ack_epoch", 0.0))
+        except Exception:
+            return 0.0
+
+    def _count_whitelist_files(self) -> int:
+        total = 0
+        for fn in ("allowlist-domains.txt", "allowlist-ips.txt"):
+            fp = os.path.join(self.conf_dir, fn)
+            if os.path.isfile(fp):
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                        total += sum(1 for ln in fh if ln.split("#", 1)[0].strip())
+                except Exception:
+                    pass
+        return total
 
     def _accept_loop(self) -> None:
         while self._running and self._srv_sock:
@@ -573,17 +1182,44 @@ class SecurePCIPCServer:
             st = self._build_compact_status()
             if self._last_verify:
                 st["last_chain_verify"] = self._last_verify
+            st["system_meta"] = self._get_install_and_storage_telemetry()
             return {"ok": True, "data": st}
 
         if op == "live":
+            req_lim = max(20, min(int(params.get("limit", 200)), 500))
+            estab = self._collect_established_flows()
             with self._lock:
-                events = list(self._recent_events)[: int(params.get("limit", 120))]
+                recent = list(self._recent_events)
                 rates = list(self._rate_history)
+                for ef in estab:
+                    if ef.get("scope") == "LAN":
+                        peer_k = ef["src_ip"] if ef["direction"] == "INBOUND" else ef["dst_ip"]
+                        if peer_k and peer_k not in self._lan_peers:
+                            self._record_lan_peer_unlocked(ef)
+            seen_tuples = {
+                (
+                    str(e.get("proto", "")),
+                    str(e.get("src_ip", "")),
+                    int(e.get("src_port") or 0),
+                    str(e.get("dst_ip", "")),
+                    int(e.get("dst_port") or 0),
+                )
+                for e in recent
+            }
+            missing_estab = [
+                ef for ef in estab
+                if (ef["proto"], ef["src_ip"], ef["src_port"], ef["dst_ip"], ef["dst_port"]) not in seen_tuples
+            ]
+            combined_live = (missing_estab + recent)[:req_lim]
+            st_live = self._build_compact_status()
+            st_live["active_allowed_count"] = sum(
+                1 for e in combined_live if e.get("verdict") == "ALLOWED" and not e.get("ignored_rule_id")
+            )
             return {
                 "ok": True,
                 "data": {
-                    "status": self._build_compact_status(),
-                    "events": events,
+                    "status": st_live,
+                    "events": combined_live,
                     "rates": rates,
                 },
             }
@@ -605,7 +1241,229 @@ class SecurePCIPCServer:
         if op == "events":
             if not self.db:
                 return {"ok": False, "error": "Forensic database is not active"}
-            res = self.db.query_events(
+            raw_verdict = str(params.get("verdict", "")).strip().upper()
+            db_verdict = "" if raw_verdict in ("", "ALL", "ALERTS") else raw_verdict
+            scope_q = str(params.get("scope", "")).strip().upper()
+            dir_q = str(params.get("direction", "")).strip().upper()
+            country_q = str(params.get("country", "")).strip()
+            proto_q = str(params.get("proto", "")).strip().upper()
+            port_q = str(params.get("port", "")).strip()
+            ip_q = str(params.get("ip", "")).strip()
+            domain_q = str(params.get("domain", "")).strip()
+            service_q = str(params.get("service", "")).strip()
+            pid_q = int(params["pid"]) if str(params.get("pid", "")).isdigit() else None
+            sha_q = str(params.get("sha256", "")).strip().lower()
+            search_q = str(params.get("search", "")).strip()
+            since_q = float(params["since_epoch"]) if params.get("since_epoch") else None
+            until_q = float(params["until_epoch"]) if params.get("until_epoch") else None
+            req_limit = max(1, min(int(params.get("limit", 200)), 6000))
+            req_offset = max(0, int(params.get("offset", 0)))
+            ignored_mode = str(params.get("ignored_mode", "")).strip().upper()  # "", "EXCLUDE", or "ONLY"
+            ig_rules = self._load_ignore_rules()
+
+            if ignored_mode == "ONLY" and raw_verdict in ("", "ALL"):
+                # Query indexed BLOCKED + FLAGGED + recent ALLOWED so high-volume LAN flows never drown out muted blocks!
+                if not ig_rules:
+                    return {"ok": True, "data": {"total": 0, "limit": req_limit, "offset": req_offset, "events": [], "rule_hits": {}}}
+                r_b = self.db.query_events(scope=scope_q, verdict="BLOCKED", direction=dir_q, search=search_q, limit=2000, offset=0)
+                r_f = self.db.query_events(scope=scope_q, verdict="FLAGGED", direction=dir_q, search=search_q, limit=2000, offset=0)
+                r_a = self.db.query_events(scope=scope_q, verdict="ALLOWED", direction=dir_q, search=search_q, limit=1500, offset=0)
+                seen_ids = set()
+                comb_all = []
+                for e in list(r_b.get("events", [])) + list(r_f.get("events", [])) + list(r_a.get("events", [])):
+                    eid = e.get("id")
+                    if eid not in seen_ids:
+                        seen_ids.add(eid)
+                        comb_all.append(e)
+                comb_all.sort(key=lambda r: float(r.get("ts_epoch") or 0.0), reverse=True)
+                res = {"total": len(comb_all), "limit": req_limit, "offset": 0, "events": comb_all}
+            elif raw_verdict == "ALERTS":
+                # Query BLOCKED and FLAGGED directly via idx_events_verdict_ts so 30,000+ ALLOWED rows never drown them out!
+                res_blk = self.db.query_events(
+                    scope=scope_q,
+                    verdict="BLOCKED",
+                    direction=dir_q,
+                    country=country_q,
+                    proto=proto_q,
+                    port=port_q,
+                    ip_query=ip_q,
+                    domain_query=domain_q,
+                    service_query=service_q,
+                    pid=pid_q,
+                    sha256=sha_q,
+                    search=search_q,
+                    since_epoch=since_q,
+                    until_epoch=until_q,
+                    limit=min(req_limit, 2000),
+                    offset=0,
+                )
+                res_flg = self.db.query_events(
+                    scope=scope_q,
+                    verdict="FLAGGED",
+                    direction=dir_q,
+                    country=country_q,
+                    proto=proto_q,
+                    port=port_q,
+                    ip_query=ip_q,
+                    domain_query=domain_q,
+                    service_query=service_q,
+                    pid=pid_q,
+                    sha256=sha_q,
+                    search=search_q,
+                    since_epoch=since_q,
+                    until_epoch=until_q,
+                    limit=min(req_limit, 2000),
+                    offset=0,
+                )
+                comb_ev = list(res_blk.get("events", [])) + list(res_flg.get("events", []))
+                comb_ev.sort(key=lambda r: float(r.get("ts_epoch") or 0.0), reverse=True)
+                res = {
+                    "total": int(res_blk.get("total", 0)) + int(res_flg.get("total", 0)),
+                    "limit": req_limit,
+                    "offset": 0,
+                    "events": comb_ev,
+                }
+            else:
+                res = self.db.query_events(
+                    scope=scope_q,
+                    verdict=db_verdict,
+                    direction=dir_q,
+                    country=country_q,
+                    proto=proto_q,
+                    port=port_q,
+                    ip_query=ip_q,
+                    domain_query=domain_q,
+                    service_query=service_q,
+                    pid=pid_q,
+                    sha256=sha_q,
+                    search=search_q,
+                    since_epoch=since_q,
+                    until_epoch=until_q,
+                    limit=min(req_limit, 2000),
+                    offset=0 if str(params.get("include_queue", "")).lower() in ("1", "true", "yes") else req_offset,
+                )
+
+            inc_queue = str(params.get("include_queue", "")).lower() in ("1", "true", "yes") or raw_verdict in ("BLOCKED", "FLAGGED", "ALERTS")
+            if inc_queue and raw_verdict != "ALLOWED" and not sha_q:
+                db_rows = list(res.get("events", []))
+                db_keys = set()
+                for e in db_rows:
+                    ep_b = int(float(e.get("ts_epoch") or 0.0) // 3)
+                    for delta in (-1, 0, 1):
+                        db_keys.add((
+                            e.get("verdict", ""),
+                            e.get("direction", ""),
+                            e.get("proto", ""),
+                            e.get("dst_ip", ""),
+                            int(e.get("dst_port") or 0),
+                            ep_b + delta,
+                        ))
+
+                q_matches: list[dict[str, Any]] = []
+                c_up = country_q.upper()
+                c_low = country_q.lower()
+                ip_low = ip_q.lower()
+                dom_low = domain_q.lower()
+                svc_low = service_q.lower()
+                srch_low = search_q.lower()
+                port_int = int(port_q) if port_q.isdigit() else None
+
+                for qev in self._load_unread_queue_events():
+                    qv = qev["verdict"]
+                    if raw_verdict == "ALERTS" and qv not in ("BLOCKED", "FLAGGED"):
+                        continue
+                    if db_verdict and qv != db_verdict:
+                        continue
+                    if scope_q and scope_q != "ALL" and qev["scope"] != scope_q:
+                        continue
+                    if dir_q and dir_q != "ALL" and qev["direction"] != dir_q:
+                        continue
+                    if country_q and not (qev["country_cc"] == c_up or c_low in qev["country_label"].lower()):
+                        continue
+                    if proto_q and proto_q != "ALL" and qev["proto"] != proto_q:
+                        continue
+                    if port_int is not None and qev["dst_port"] != port_int and qev["src_port"] != port_int:
+                        continue
+                    if ip_low and ip_low not in qev["src_ip"].lower() and ip_low not in qev["dst_ip"].lower():
+                        continue
+                    if dom_low and dom_low not in qev["domain"].lower() and dom_low not in qev["cert_summary"].lower():
+                        continue
+                    if svc_low and not any(svc_low in str(qev.get(k, "")).lower() for k in ("service", "software", "container_name", "binary")):
+                        continue
+                    if pid_q is not None and qev["pid"] != pid_q and qev["ppid"] != pid_q:
+                        continue
+                    if since_q is not None and qev["ts_epoch"] < since_q:
+                        continue
+                    if until_q is not None and qev["ts_epoch"] > until_q:
+                        continue
+                    if srch_low:
+                        hay = f"{qev['dst_ip']} {qev['src_ip']} {qev['domain']} {qev['service']} {qev['software']} {qev['cmdline']} {qev['country_label']} {qev['category']} {qev['container_name']}".lower()
+                        if srch_low not in hay:
+                            continue
+
+                    q_key = (
+                        qv,
+                        qev["direction"],
+                        qev["proto"],
+                        qev["dst_ip"],
+                        int(qev["dst_port"] or 0),
+                        int(float(qev["ts_epoch"] or 0.0) // 3),
+                    )
+                    if q_key in db_keys:
+                        continue
+                    q_matches.append(qev)
+
+                merged = db_rows + q_matches
+                merged.sort(key=lambda r: float(r.get("ts_epoch") or 0.0), reverse=True)
+                total_merged = max(int(res.get("total", 0)), len(db_rows)) + len(q_matches)
+                res = {
+                    "total": total_merged,
+                    "limit": req_limit,
+                    "offset": req_offset,
+                    "events": merged if ignored_mode in ("ONLY", "EXCLUDE") else merged[req_offset : req_offset + req_limit],
+                }
+
+            if ig_rules and ignored_mode in ("ONLY", "EXCLUDE"):
+                kept_ev: list[dict[str, Any]] = []
+                rule_hits: dict[str, dict[str, Any]] = {}
+                hidden_ignored = 0
+                for ev_item in res.get("events", []):
+                    m_rule = self._match_ignore_rule_for_ev(ev_item, ig_rules)
+                    if m_rule is not None:
+                        rid = str(m_rule.get("id", ""))
+                        rh = rule_hits.setdefault(rid, {"count": 0, "last_ts": ""})
+                        rh["count"] += 1
+                        if not rh["last_ts"]:
+                            rh["last_ts"] = str(ev_item.get("ts_iso", ""))
+                        if ignored_mode == "ONLY":
+                            ev_copy = dict(ev_item)
+                            ev_copy["ignored_rule_id"] = rid
+                            ev_copy["ignored_rule_label"] = (
+                                f"{m_rule.get('process')} → {m_rule.get('target')}"
+                                if m_rule.get("process") not in ("", "*")
+                                else str(m_rule.get("target"))
+                            ) + (f":{m_rule.get('port')}" if m_rule.get("port") else "")
+                            kept_ev.append(ev_copy)
+                        else:
+                            hidden_ignored += 1
+                    elif ignored_mode == "EXCLUDE":
+                        kept_ev.append(ev_item)
+                res = {
+                    "total": len(kept_ev),
+                    "limit": req_limit,
+                    "offset": req_offset,
+                    "events": kept_ev[req_offset : req_offset + req_limit],
+                    "rule_hits": rule_hits,
+                    "ignored_hidden_count": hidden_ignored,
+                }
+            elif not ig_rules and ignored_mode == "ONLY":
+                res = {"total": 0, "limit": req_limit, "offset": req_offset, "events": [], "rule_hits": {}, "ignored_hidden_count": 0}
+            return {"ok": True, "data": res}
+
+        if op == "export_csv":
+            if not self.db:
+                return {"ok": False, "error": "Forensic database is not active"}
+            q = self.db.query_events(
                 scope=str(params.get("scope", "")),
                 verdict=str(params.get("verdict", "")),
                 direction=str(params.get("direction", "")),
@@ -616,24 +1474,9 @@ class SecurePCIPCServer:
                 domain_query=str(params.get("domain", "")),
                 service_query=str(params.get("service", "")),
                 pid=int(params["pid"]) if str(params.get("pid", "")).isdigit() else None,
-                sha256=str(params.get("sha256", "")),
                 search=str(params.get("search", "")),
                 since_epoch=float(params["since_epoch"]) if params.get("since_epoch") else None,
-                until_epoch=float(params["until_epoch"]) if params.get("until_epoch") else None,
-                limit=int(params.get("limit", 200)),
-                offset=int(params.get("offset", 0)),
-            )
-            return {"ok": True, "data": res}
-
-        if op == "export_csv":
-            if not self.db:
-                return {"ok": False, "error": "Forensic database is not active"}
-            q = self.db.query_events(
-                scope=str(params.get("scope", "")),
-                verdict=str(params.get("verdict", "")),
-                country=str(params.get("country", "")),
-                search=str(params.get("search", "")),
-                limit=int(params.get("limit", 2000)),
+                limit=max(1, min(int(params.get("limit", 2500)), 10000)),
             )
             csv_bytes, sig_doc = self.db.export_signed_csv(q["events"])
             return {
@@ -700,7 +1543,7 @@ class SecurePCIPCServer:
             conf_path = os.path.join(self.conf_dir, "securepc.conf")
             return {"ok": True, "data": load_country_catalog(self.lists_dir, conf_path)}
 
-        if op == "policy_files":
+        if op == "policy_files":  # SECUREPC_WHITELIST_COLS_PATCH_V3
             def _read_lines(fn: str) -> list[str]:
                 p = os.path.join(self.conf_dir, fn)
                 if not os.path.isfile(p):
@@ -713,13 +1556,54 @@ class SecurePCIPCServer:
                             out.append(s)
                 return out
 
+            def _read_annotated(fn: str, kind: str) -> list[dict[str, str]]:
+                p = os.path.join(self.conf_dir, fn)
+                if not os.path.isfile(p):
+                    return []
+                items: list[dict[str, str]] = []
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        raw = ln.strip()
+                        if not raw or raw.startswith("#"):
+                            continue
+                        parts = raw.split("#", 1)
+                        val = parts[0].strip()
+                        if not val:
+                            continue
+                        comment = parts[1].strip() if len(parts) > 1 else ""
+                        added = ""
+                        port = ""
+                        note = ""
+                        if comment:
+                            for seg in comment.split("|"):
+                                kv = seg.strip()
+                                if kv.startswith("added="):
+                                    added = kv[6:].strip()
+                                elif kv.startswith("port="):
+                                    port = kv[5:].strip()
+                                elif kv.startswith("note="):
+                                    note = kv[5:].strip()
+                            if not note and not added and not port:
+                                note = comment
+                        items.append({
+                            "kind": kind,
+                            "target": val,
+                            "added": added or "Configured",
+                            "port": port,
+                            "note": note,
+                        })
+                return items
+
             return {
                 "ok": True,
                 "data": {
                     "allowlist_ips": _read_lines("allowlist-ips.txt"),
+                    "allowlist_domains": _read_lines("allowlist-domains.txt"),
+                    "whitelist_entries": _read_annotated("allowlist-domains.txt", "DOMAIN") + _read_annotated("allowlist-ips.txt", "IP"),
                     "blocklist_ips": _read_lines("blocklist-ips.txt"),
                     "blocklist_domains": _read_lines("blocklist-domains.txt"),
                     "temp_rules": self.db.list_active_temp_rules() if self.db else [],
+                    "ignore_rules": self._public_ignore_rules(self._load_ignore_rules()),
                 },
             }
 
@@ -795,6 +1679,199 @@ class SecurePCIPCServer:
             return {"ok": True, "data": out}
 
         if op == "system_twin":
+            # SECUREPC_ACCESS_ANALYTICS_PATCH_V7: Non-blocking Unix socket bridge to isolated `securepc-access-engine` sidecar
+            acc_op = str(params.get("access_op", "")).strip().lower()
+            if acc_op in ("query", "sync_now", "ping"):
+                acc_sock = "/run/securepc/access.sock"
+                s_acc = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s_acc.settimeout(4.0)
+                try:
+                    s_acc.connect(acc_sock)
+                    req_acc = json.dumps({"op": acc_op, "params": params}) + "\n"
+                    s_acc.sendall(req_acc.encode("utf-8"))
+                    chunks_acc = []
+                    while True:
+                        b_acc = s_acc.recv(65536)
+                        if not b_acc:
+                            break
+                        chunks_acc.append(b_acc)
+                        if b"\n" in b_acc:
+                            break
+                    raw_acc = b"".join(chunks_acc).split(b"\n", 1)[0]
+                    return json.loads(raw_acc.decode("utf-8", errors="replace")) if raw_acc else {"ok": False, "error": "Empty response from access sidecar"}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Access Analytics sidecar unavailable ({exc})"}
+                finally:
+                    try:
+                        s_acc.close()
+                    except Exception:
+                        pass
+
+            # SECUREPC_APP_LOGS_IDLE_PATCH_V8: Read-only SecurePC Software Logs inventory & bounded tail viewer
+            app_logs_op = str(params.get("app_logs_op", "")).strip().lower()
+            if app_logs_op in ("inventory", "tail"):
+                log_dir = os.path.dirname(self.unread_log_path) or "/var/log/securepc"
+                pol_p = os.path.join(self.conf_dir, "log-policy.json")
+                pol = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True, "updated_at": "Default"}
+                if os.path.isfile(pol_p):
+                    try:
+                        with open(pol_p, "r", encoding="utf-8") as rf:
+                            ld = json.load(rf)
+                        if isinstance(ld, dict):
+                            pol.update(ld)
+                    except Exception:
+                        pass
+
+                allowed_streams = [
+                    ("securepc-app.log", "Internal App & Daemon Events", "Daemon lifecycle, reloads, Polkit actions & errors"),
+                    ("blocked-alerts.log", "Firewall Blocked Alerts", "Kernel nftables & NFQUEUE blocked packets"),
+                    ("non-us-traffic.log", "Regional / Non-US Flags", "Non-US & regional policy tracking stream"),
+                    ("outbound-internet.log", "Outbound Internet Stream", "Attributed public internet egress log"),
+                    ("private-lan.log", "Local Network (LAN) Stream", "RFC1918 & container network flow log"),
+                    ("connections.log", "Master Connections Stream", "Unified connection audit log"),
+                    ("deadman-watchdog.log", "Access Failsafe Watchdog", "SSH/XRDP failsafe verification log"),
+                ]
+                allowed_map = {fn: (lbl, desc) for fn, lbl, desc in allowed_streams}
+
+                def _read_bounded_tail(fn: str, max_lines: int = 120) -> list[str]:
+                    if fn not in allowed_map:
+                        return []
+                    fp = os.path.join(log_dir, fn)
+                    out_lns: list[str] = []
+                    if os.path.isfile(fp):
+                        try:
+                            with open(fp, "rb") as bf:
+                                bf.seek(0, os.SEEK_END)
+                                sz = bf.tell()
+                                bf.seek(max(0, sz - 65536), os.SEEK_SET)
+                                raw = bf.read().decode("utf-8", errors="replace")
+                            lns = [x for x in raw.splitlines() if x.strip()]
+                            if sz > 65536 and lns:
+                                lns = lns[1:]  # drop partial leading line
+                            out_lns = lns[-max_lines:]
+                        except Exception:
+                            pass
+                    # Supplement securepc-app.log with recent systemd daemon operational events (never kernel packet spam!)
+                    if fn == "securepc-app.log" and len(out_lns) < 40:
+                        try:
+                            pr = subprocess.run(
+                                [
+                                    "journalctl",
+                                    "-u", "securepc-monitor.service",
+                                    "-u", "securepc-firewall.service",
+                                    "-u", "securepc-access-engine.service",
+                                    "-n", "40",
+                                    "--no-pager",
+                                    "-o", "short-iso",
+                                ],
+                                capture_output=True,
+                                text=True,
+                                timeout=1.5,
+                            )
+                            j_lns = [x.strip() for x in pr.stdout.splitlines() if x.strip() and not x.startswith("--")]
+                            combined = j_lns + out_lns
+                            out_lns = combined[-max_lines:]
+                        except Exception:
+                            pass
+                    return out_lns
+
+                if app_logs_op == "tail":
+                    req_fn = str(params.get("file", "securepc-app.log")).strip()
+                    if req_fn not in allowed_map:
+                        return {"ok": False, "error": f"Disallowed log stream '{req_fn}'"}
+                    return {"ok": True, "data": {"file": req_fn, "lines": _read_bounded_tail(req_fn, 140)}}
+
+                # Build inventory across SecurePC's own files in /var/log/securepc
+                all_files: list[tuple[str, int, float]] = []
+                try:
+                    for entry in os.scandir(log_dir):
+                        if entry.is_file(follow_symlinks=False):
+                            st_f = entry.stat(follow_symlinks=False)
+                            all_files.append((entry.name, int(st_f.st_size), float(st_f.st_mtime)))
+                except OSError:
+                    pass
+
+                streams_out = []
+                for base_fn, title_lbl, desc_lbl in allowed_streams:
+                    stem = base_fn.rsplit(".", 1)[0]
+                    act_sz = 0
+                    act_mt = 0.0
+                    rot_cnt = 0
+                    rot_sz = 0
+                    oldest_mt = 0.0
+                    for nm, sz, mt in all_files:
+                        if nm == base_fn or nm == stem + ".jsonl":
+                            if nm == base_fn:
+                                act_sz = sz
+                                act_mt = mt
+                            else:
+                                rot_sz += sz
+                            if oldest_mt == 0.0 or mt < oldest_mt:
+                                oldest_mt = mt
+                        elif nm.startswith(base_fn + ".") or nm.startswith(stem + ".jsonl."):
+                            rot_cnt += 1
+                            rot_sz += sz
+                            if oldest_mt == 0.0 or mt < oldest_mt:
+                                oldest_mt = mt
+                    streams_out.append({
+                        "file": base_fn,
+                        "title": title_lbl,
+                        "description": desc_lbl,
+                        "active_bytes": act_sz,
+                        "rotated_count": rot_cnt,
+                        "rotated_bytes": rot_sz,
+                        "last_modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(act_mt)) if act_mt > 0 else "—",
+                        "oldest_archive": time.strftime("%Y-%m-%d", time.localtime(oldest_mt)) if oldest_mt > 0 else "—",
+                    })
+
+                sel_file = str(params.get("file", "securepc-app.log")).strip()
+                if sel_file not in allowed_map:
+                    sel_file = "securepc-app.log"
+                return {
+                    "ok": True,
+                    "data": {
+                        "policy": pol,
+                        "streams": streams_out,
+                        "selected_file": sel_file,
+                        "tail_lines": _read_bounded_tail(sel_file, 120),
+                    },
+                }
+
+            ui_op = str(params.get("ui_prefs_op", "")).strip().lower()
+            if ui_op in ("get", "set"):
+                prefs_dir = getattr(self, "_ui_prefs_dir", "/var/lib/securepc/ui_prefs")
+                os.makedirs(prefs_dir, mode=0o700, exist_ok=True)
+                prefs_file = os.path.join(prefs_dir, f"layout_uid_{int(caller_uid)}.json")
+                if ui_op == "set":
+                    raw_p = str(params.get("payload", "") or "")
+                    if len(raw_p) > 32768:
+                        return {"ok": False, "error": "UI prefs payload too large"}
+                    try:
+                        parsed_p = json.loads(raw_p) if raw_p else {}
+                        if not isinstance(parsed_p, dict):
+                            return {"ok": False, "error": "UI prefs must be a JSON object"}
+                    except Exception:
+                        return {"ok": False, "error": "Invalid UI prefs JSON"}
+                    clean_p = {
+                        "columns": parsed_p.get("columns") if isinstance(parsed_p.get("columns"), dict) else {},
+                        "sorts": parsed_p.get("sorts") if isinstance(parsed_p.get("sorts"), dict) else {},
+                        "liveSort": parsed_p.get("liveSort") if isinstance(parsed_p.get("liveSort"), dict) else {},
+                        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    }
+                    tmp_pf = prefs_file + f".tmp.{os.getpid()}"
+                    with open(tmp_pf, "w", encoding="utf-8") as wf:
+                        json.dump(clean_p, wf, indent=2)
+                    os.chmod(tmp_pf, 0o600)
+                    os.replace(tmp_pf, prefs_file)
+                    return {"ok": True, "data": clean_p}
+                if os.path.isfile(prefs_file):
+                    try:
+                        with open(prefs_file, "r", encoding="utf-8") as rf:
+                            return {"ok": True, "data": json.load(rf)}
+                    except Exception:
+                        pass
+                return {"ok": True, "data": {"columns": {}, "sorts": {}, "liveSort": {}}}
+
             refresh = str(params.get("refresh", "")).lower() in ("1", "true", "yes")
             if self._last_hardening is None or refresh:
                 self._run_twin_cycle(auto_heal=False, record_db=False)

@@ -1,8 +1,8 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v2.2.1`)
+# SecurePC (`v2.3.0`)
 
-Autonomous Linux endpoint firewall, local network telemetry, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
+Autonomous Linux endpoint firewall, local network telemetry, multi-engine access topology & privilege analytics, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 
 - **Docs:** [`CHANGELOG.md`](./CHANGELOG.md) · [`IP-AND-RANGE-INVENTORY.md`](./IP-AND-RANGE-INVENTORY.md) · [`VERSION`](./VERSION)
 - **Author:** [CROW Innovations](https://CROWinnovations.com) · **License:** [GNU GPL v3.0](./LICENSE)
@@ -11,10 +11,20 @@ Autonomous Linux endpoint firewall, local network telemetry, interactive process
 
 ## Console & Forensics Showcase
 
-### Live Connections, Local Network & PQC Telemetry
-Color-coded real-time visibility across Allowed, Private LAN / Docker, Flagged Non-US, and Blocked flows, paired with a native GTK3 system tray shield out of window space and a `127.0.0.1`-only offline web console.
+### Live Connections, Local Network & Universal Movable Columns
+Color-coded real-time visibility across Allowed, Private LAN / Docker, Flagged Non-US (with FVEY & NATO/EU Ally classification), and Blocked flows—featuring clickable KPI drill-downs, live `ESTABLISHED` socket merge, 1-click **Allow** / **Ignore** / **Block** actions, sortable & drag-rearrangeable columns persisted across reboots, a native GTK3 system tray shield, and a `127.0.0.1`-only offline web console.
 
 ![SecurePC Live Connections Console](./assets/console-live.png)
+
+### Multi-Engine Access Topology, Privilege Flow Graph & Visual Analytics
+Powered by an isolated, low-priority zero-network sidecar (`securepc-access-engine.service`: `Nice=15`, `CPUQuota=15%`, `MemoryMax=128M`, `IPAddressDeny=any`), the **Access Logging** deck renders a live 4-tier **Access Topology & Privilege Flow Graph** (`Source IPs & BMC KVM → Entry Vectors (SSH/XRDP/TTY) → OS Accounts → su/sudo Privilege Escalations`), click-day-to-zoom-hourly **Authentication Timelines**, **Source IP & Account Privilege Breakdowns**, and custom date-time window filtering with zero load on packet inspection.
+
+![SecurePC Access Topology and Visual Analytics](./assets/console-access.png)
+
+### Smart Alert Suppression ("Ignored" Traffic) & Domain/IP Whitelist
+Mute repeating background update or telemetry alerts (`Process + Target`, `Domain`, or `IP:Port`)—including orphan kernel `<idle>` TCP tear-down packets—so unread badges stay clean while **100% of `nftables` / NFQUEUE enforcement and `ML-DSA-87` SQLCipher audit logging remain active**, paired with a dedicated **Whitelist** tab supporting IPs, CIDRs, `IP:Port`, and Domains (`Exact + *.domain`).
+
+![SecurePC Ignored Traffic and Alert Suppression](./assets/console-ignored.png)
 
 ### Deep Process Forensics & Interactive Flow Graph
 Trace `/proc` parent ancestry, child binaries, browser tab correlation, ELF SHA-256 hashes, `dpkg`/`rpm` package integrity, and live network endpoints on a free-range draggable & branch-collapsible SVG canvas (`[−]`/`[+N]`, magnetic snap guides, right-click expand, SVG export, and on-demand VirusTotal lookup).
@@ -31,16 +41,21 @@ Audits SUID/SGID binaries (with batched package verification & GTFOBins detectio
 
 ![SecurePC PrivEsc and SUID Audit Scanner](./assets/console-privesc.png)
 
+### Post-Quantum Telemetry, Storage Footprint & 90-Day Software Logs Manager
+Streamlined **About** deck displaying live SQLCipher database size, forensic archive footprint, initial OS filesystem birth/install timestamp, GitHub SemVer release status, and a built-in **SecurePC Software Logs & Retention Policy** manager (`50 MB` max size default, `90-day` rollover retention default, `14` gzipped archives, 1-click rollover/prune, and live internal app log viewer).
+
+![SecurePC About Telemetry and Software Logs Manager](./assets/console-about.png)
+
 ---
 
 ## Core Capabilities
 
-- **Multi-Backend Kernel Firewall & Anti-Bypass:** Dual-stack atomic `nftables` (`table inet securepc`) with `iptables`/`ipset` and Solaris `pf` fallback. Default-drop public inbound (`policy drop`), regional IP/domain blocking (China, Russia, Iran, 16 Middle East countries + 239-country FVEY matrix), outbound Public SSH blocking (`TCP/22` + split-packet DPI), silent anti-QUIC (`UDP/443`) fallback, and DoT/DoQ (`853`) + DoH (`443`) + browser policy enforcement.
-- **Verdict-First NFQUEUE DPI:** Issues kernel verdicts immediately before `/proc` correlation via a bounded worker pool, with 2 KiB per-flow TCP prefix reassembly defeating segmented `"SSH-"` and TLS ClientHello SNI evasion.
+- **Multi-Backend Kernel Firewall & Anti-Bypass:** Dual-stack atomic `nftables` (`table inet securepc`) with `iptables`/`ipset` and Solaris `pf` fallback. Default-drop public inbound (`policy drop`), regional IP/domain blocking (China, Russia, Iran, 16 Middle East countries + 239-country FVEY & NATO/EU Ally matrix), outbound Public SSH blocking (`TCP/22` + split-packet DPI), silent anti-QUIC (`UDP/443`) fallback, and DoT/DoQ (`853`) + DoH (`443`) + browser policy enforcement.
+- **Verdict-First NFQUEUE DPI & Domain Whitelisting:** Issues kernel verdicts immediately before `/proc` correlation via a bounded worker pool, with 2 KiB per-flow TCP prefix reassembly defeating segmented `"SSH-"` and TLS ClientHello SNI evasion, plus first-class Domain (`allowlist-domains.txt`) and IP/CIDR (`allowlist-ips.txt`) bypasses.
+- **Isolated Multi-Engine Access Analytics Sidecar:** 5 decoupled micro-engines (`IncrementalIngest`, `LiveSessionProbe`, `TopologyFlowGraph`, `TimelineActivity`, `AttributionMatrix`) tailing SSH, XRDP (`3389`), Physical/BMC Console (`login`/`lightdm`), `su`, and `sudo` activity in `< 3 ms` per query under strict systemd cgroup & `IPAddressDeny=any` isolation.
 - **NIST FIPS 203/204/205 & NSA CNSA 2.0 PQC Vault:** Encrypts forensic logs in `SQLCipher` (`AES-256-CBC + HMAC-SHA512`) wrapped with **Hybrid `X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM`**, hash-chained with **`ML-DSA-87`**, and dual-family co-signed with stateless hash-based **`SLH-DSA-SHA2-256f`** (with automatic `.bak` self-healing and 4-tier cross-distro fallback).
 - **Self-Aware Hardening & Continuous Self-Healing:** Adapts kernel & network rules to active workloads, applies isolated drop-ins (`99-securepc-hardening.conf`) with post-apply health checks & automatic error-correcting rollback, heals drifted Tier-A controls & corrupted drop-ins, and tracks drift in SQLCipher.
-- **Strict Privilege Separation:** Read-only Unix IPC (`0660 root:securepc` with concurrency & SSRF guards), single-use console bootstrap nonces, exact-port CSRF protection, and zero-cache Polkit (`auth_admin`) gating for all privileged actions.
-- **Direct GitHub SemVer Updater:** Verifies Semantic Versions against `CROWInnovations/SecurePC` over TLS 1.2+ in both the CLI (`securepc update`) and the Console **About** tab while preserving `/etc/securepc/*`, PQC keys, and audit logs.
+- **Strict Privilege Separation:** Read-only Unix IPC (`0660 root:securepc` with concurrency, path-traversal & SSRF guards), single-use console bootstrap nonces, exact-port CSRF protection, and zero-cache Polkit (`auth_admin`) gating for all privileged actions.
 
 ---
 
@@ -69,9 +84,9 @@ sudo securepc update
 
 | Command | Description |
 | :--- | :--- |
-| `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console |
+| `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console (supports `#live`, `#access`, `#ignored`, `#whitelist`, `#about`) |
 | `securepc tray` | Start the native GTK3 System Tray Shield |
-| `securepc status` / `doctor` | Show active backend/posture or run the 10-point health & PQC vault check |
+| `securepc status` / `doctor` | Show active firewall, monitor & access-engine status or run the 10-point health & PQC vault check |
 | `securepc forensics <PID>` | Run deep `/proc` process forensics & execution graph on a PID |
 | `securepc privesc [--all]` | Audit SUID/SGID, Linux capabilities, userspace-root files & sudoers |
 | `securepc harden scan [--all]` | Run the self-aware 43-check hardening & persistence posture audit |
@@ -82,22 +97,30 @@ sudo securepc update
 | `securepc db-verify` / `sudo securepc db-rekey` | Verify `ML-DSA-87` + `SHA-512` chain or rotate the PQC-wrapped SQLCipher DEK |
 | `securepc outbound\|lan\|non-us\|blocked [N]` | Inspect categorized network telemetry & blocked attempts |
 | `securepc lookup <TARGET>` / `cert <IP>` | Attribute traffic by domain/IP/PID or inspect GeoIP + X.509 certificate |
-| `sudo securepc allow\|block\|allow-temp <TARGET>` | Update permanent or 15-minute kernel-timeout policy rules |
+| `sudo securepc allow <TARGET> [NOTE]` | Whitelist an IP/CIDR, `IP:Port`, or Domain (auto-resolves endpoints) & reload |
+| `sudo securepc unallow <TARGET>` | Remove an IP/CIDR, Domain, or temporary entry from the active Whitelist |
+| `sudo securepc allow-temp <CIDR> [MIN]` | Temporarily allowlist an IP/CIDR for `N` minutes (default `15m` kernel timeout) |
+| `sudo securepc block <IP_OR_DOMAIN>` | Permanently block an IP/CIDR in `nftables` or domain via NFQUEUE DPI |
+| `sudo securepc ignore <SCOPE> <PROC> <TARGET>` | Mute repeating alert badges (`PROC_TARGET`, `DOMAIN`, `IP`) while keeping blocks & SQLCipher logs |
+| `sudo securepc unignore <ID_OR_TARGET>` | Remove an alert suppression rule & restore normal unread badges |
+| `sudo securepc ack` | Acknowledge & zero active unread alert queues (history remains accessible) |
+| `sudo securepc log-policy <MB> <DAYS> <ROT>` | Configure SecurePC Software Log max size & rollover retention (default `50 MB` / `90 days`) |
+| `sudo securepc log-rotate-now` | Trigger immediate SecurePC software log rollover & expired archive prune |
 | `securepc update [--check\|--force]` | Check GitHub SemVer & upgrade in place |
 | `sudo securepc reload` / `uninstall` | Atomically reload firewall/daemon or cleanly uninstall |
 
 ---
 
-## Configuration (`/etc/securepc/securepc.conf`)
+## Configuration (`/etc/securepc/`)
 
-Apply edits with `sudo securepc reload`:
+Apply edits to `/etc/securepc/securepc.conf` with `sudo securepc reload`:
 
 | Setting | Default | Purpose |
 | :--- | :--- | :--- |
 | `FIREWALL_BACKEND` | `"auto"` | `auto`, `nftables`, `iptables`, or `solaris_ipf` |
 | `DEFAULT_DROP_INBOUND` | `"1"` | Default-drop unsolicited public inbound traffic (`policy drop`) |
 | `ALLOW_LAN_INBOUND` | `"1"` | Allow audited unicast RFC1918 LAN inbound (container bridges always allowed independently) |
-| `INBOUND_LAN_TCP_PORTS` / `UDP` | `"22,80,443"` / `"443"` | Allowed physical LAN ports when `ALLOW_LAN_INBOUND="0"` |
+| `INBOUND_LAN_TCP_PORTS` / `UDP` | `"22,80,443,3389"` / `"443"` | Allowed physical LAN ports (including SSH `22` & XRDP `3389`) when `ALLOW_LAN_INBOUND="0"` |
 | `BLOCK_DOH_DOT` | `"1"` | Block DoT/DoQ (`853`) & public DoH resolvers (`443`) + SNI bypasses |
 | `BLOCK_PUBLIC_QUIC` | `"1"` | Silently reject public `UDP/443` so browsers use inspected TCP/443 TLS 1.3 |
 | `ENFORCE_SYSTEM_DNS_ONLY` | `"0"` | Optional strict mode blocking direct external port 53 (exempts LAN/Tailscale/Docker) |
@@ -107,7 +130,12 @@ Apply edits with `sudo securepc reload`:
 | `EXTRA_BLOCKED_COUNTRIES` | `""` | Additional 2-letter ISO country codes to block (e.g. `"KP,BY"`) |
 | `SANDBOX_LAN_ONLY_USERS` | `""` | Local usernames restricted strictly to RFC1918 LAN communication |
 
-Custom policy files in `/etc/securepc/`: `allowlist-ips.txt` (enforces min `/16` v4 & `/48` v6), `blocklist-ips.txt`, `blocklist-domains.txt`.
+Managed policy & retention files in `/etc/securepc/`:
+- `allowlist-ips.txt` — Whitelisted IPv4/IPv6 CIDRs (enforces min `/16` v4 & `/48` v6) with timestamp/port/note annotations.
+- `allowlist-domains.txt` — Whitelisted FQDNs & root domains (`Exact + *.domain` NFQUEUE & Non-US bypass).
+- `blocklist-ips.txt` & `blocklist-domains.txt` — Custom permanent kernel IP/CIDR and DPI domain blocks.
+- `ignore-rules.json` — Scoped alert-badge suppression rules (`PROC_TARGET`, `DOMAIN`, `IP`) preserving full enforcement & SQLCipher logging.
+- `log-policy.json` — Internal SecurePC software log size cap, rollover retention days (default `90`), archive count (`14`), and gzip setting, synced to `/etc/logrotate.d/securepc`.
 
 ---
 
