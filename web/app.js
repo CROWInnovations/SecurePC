@@ -62,15 +62,19 @@
     const headers = { "Content-Type": "application/json" };
     const csrf = getCookie("spc_csrf");
     if (csrf) headers["X-SecurePC-CSRF"] = csrf;
-    const res = await fetch("/api/v1/action", {
-      method: "POST",
-      credentials: "same-origin",
-      headers,
-      body: JSON.stringify({ action, args }),
-    });
-    const data = await res.json();
-    toast(data.ok ? (data.message || `Action '${action}' succeeded.`) : (data.error || "Action failed."), !data.ok);
-    return data;
+    try {
+      const res = await fetch("/api/v1/action", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({ action, args }),
+      });
+      const data = await res.json();
+      toast(data.ok ? (data.message || `Action '${action}' succeeded.`) : (data.error || "Action failed."), !data.ok);
+      return data;
+    } catch (err) {
+      return { ok: false, network_restart: true, error: String(err && err.message ? err.message : err) };
+    }
   }
 
   function openModal(title, html, wide = false) {
@@ -194,7 +198,7 @@
     const dbc = st.db_counts || {};
     const pqc = st.pqc_vault || {};
 
-    $("verBadge").textContent = "v" + (st.version || "2.3.2");
+    $("verBadge").textContent = "v" + (st.version || "2.3.3");
     $("chipRates").textContent = `↓ ${fmtBytes(st.rx_bps)} ↑ ${fmtBytes(st.tx_bps)}`;
 
     const outBlk = Number(st.unread_outbound_blocks || 0);
@@ -1874,7 +1878,7 @@
 
   function renderAboutSystemMeta(st) {
     if (!st) return;
-    const v = "v" + (st.version || "2.3.2");
+    const v = "v" + (st.version || "2.3.3");
     if ($("aboutInstalledVer")) $("aboutInstalledVer").textContent = v;
     if ($("updLocalVer")) $("updLocalVer").textContent = v;
 
@@ -2119,13 +2123,27 @@
     $("updStatusBadge").textContent = "PULLING FROM GITHUB…";
     $("updStatusBadge").className = "badge b-flagged";
     $("updComparison").innerHTML = `<span class="amber">Downloading &amp; installing latest release from <b>github.com/CROWInnovations/SecurePC</b>…</span>`;
-    const res = await apiAction(force ? "update-force" : "update", []);
-    if (res.ok) {
-      $("updStatusBadge").textContent = "UPDATED FROM GITHUB";
-      $("updStatusBadge").className = "badge b-allowed";
-      checkGithubUpdates(true);
-    } else {
-      checkGithubUpdates(true);
+    $("btnInstallUpdate").disabled = true;
+    $("btnForceUpdate").disabled = true;
+    try {
+      const res = await apiAction(force ? "update-force" : "update", []);
+      // Wait briefly for detached post-install console hot-restart to complete
+      await new Promise((r) => setTimeout(r, res.network_restart ? 2200 : 1800));
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          await refreshAboutTelemetry(false);
+          await checkGithubUpdates(true);
+          break;
+        } catch (_) {
+          await new Promise((r) => setTimeout(r, 700));
+        }
+      }
+      if (res.ok || res.network_restart) {
+        toast("Update complete — reloading Console assets…");
+        setTimeout(() => window.location.reload(), 900);
+      }
+    } finally {
+      $("btnForceUpdate").disabled = false;
     }
   }
 

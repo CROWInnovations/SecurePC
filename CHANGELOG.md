@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.3] - 2026-12-10
+
+### Fixed
+- **In-App GitHub Updater Completion & Deferred Console Hot-Swap (`web/app.js`, `install.sh`)**:
+  - Deferred `securepc-console.py` hot-swap in `install.sh` by `1.2s` in a detached user-UID child process (`os.setuid`, eliminating lingering root `sudo` wrapper processes) so `POST /api/v1/action` (`update`) completes and delivers its `200 OK` JSON response to the browser before the console HTTP process swaps.
+  - Hardened `apiAction()` and `pullUpdateFromGithub()` in `web/app.js` with `try/catch` restart recovery and automatic UI reload so the **About** tab never stays frozen on `"PULLING FROM GITHUB…"` after an upgrade finishes.
+
+---
+
 ## [2.3.2] - 2026-12-10
 
 ### Fixed

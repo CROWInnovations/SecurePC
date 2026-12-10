@@ -688,8 +688,9 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl restart securepc-access-engine.service
     systemctl start securepc-geoip-update.timer
 
-    # Hot-restart active user console & tray processes (works under both sudo and Polkit pkexec!)
-    # and apply _NET_WM_ICON to any already-open SecurePC Console window on the desktop taskbar.
+    # Hot-restart active user tray & console processes cleanly:
+    # - Tray & X11 _NET_WM_ICON update immediately.
+    # - Console HTTP server swaps 1.2s AFTER install.sh returns so in-app Polkit HTTP responses complete cleanly first!
     /usr/bin/python3 -I - <<'PY_HOT' || true
 import os, pwd, signal, subprocess, time
 
@@ -706,6 +707,29 @@ def read_proc_env(pid: int) -> dict:
     except Exception:
         pass
     return env
+
+def spawn_as_user(pw, argv, extra_env=None):
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": pw.pw_dir,
+        "USER": pw.pw_name,
+        "LOGNAME": pw.pw_name,
+    }
+    if extra_env:
+        env.update(extra_env)
+    def _demote():
+        os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+    return subprocess.Popen(
+        argv,
+        env=env,
+        cwd=pw.pw_dir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        preexec_fn=_demote,
+    )
 
 console_owners = {}
 tray_sessions = {}
@@ -729,7 +753,29 @@ for entry in os.listdir("/proc"):
         penv = read_proc_env(pid)
         tray_sessions.setdefault(st.st_uid, {"pids": [], "env": penv})["pids"].append(pid)
 
-# 1. Restart running securepc-console.py instances on the exact same port & token
+# 1. Restart running securepc-tray.py instances immediately (dropped directly to user UID, no lingering root sudo wrapper)
+for uid, info in tray_sessions.items():
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError:
+        continue
+    for pid in info["pids"]:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(0.3)
+    penv = info["env"]
+    gui_env = {k: penv[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP") if penv.get(k)}
+    if gui_env:
+        spawn_as_user(pw, ["/usr/bin/python3", os.path.join(DEST_BIN, "securepc-tray.py")], gui_env)
+        p_ic = spawn_as_user(pw, ["/usr/bin/python3", "-I", os.path.join(DEST_BIN, "securepc_x11_icon.py")], gui_env)
+        try:
+            p_ic.wait(timeout=3.0)
+        except Exception:
+            pass
+
+# 2. Schedule detached 1.2s delayed swap of securepc-console.py so POST /api/v1/action returns HTTP 200 OK first!
 for uid, pids in console_owners.items():
     try:
         pw = pwd.getpwuid(uid)
@@ -744,49 +790,16 @@ for uid, pids in console_owners.items():
                 port = p_cand
         except Exception:
             pass
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-    time.sleep(0.35)
-    subprocess.Popen(
-        ["sudo", "-u", pw.pw_name, "-H", "/usr/bin/python3", "-I", os.path.join(DEST_BIN, "securepc-console.py"), "--port", port],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+    pid_list_repr = repr(pids)
+    delayed_code = (
+        f"import os, signal, subprocess, time; "
+        f"time.sleep(1.2); "
+        f"[os.kill(p, signal.SIGTERM) for p in {pid_list_repr} if os.path.exists(f'/proc/{{p}}')]; "
+        f"time.sleep(0.35); "
+        f"subprocess.Popen(['/usr/bin/python3', '-I', {os.path.join(DEST_BIN, 'securepc-console.py')!r}, '--port', {port!r}], "
+        f"stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
     )
-
-# 2. Restart running securepc-tray.py instances with preserved GUI DISPLAY/DBus env & update open X11 taskbar windows
-for uid, info in tray_sessions.items():
-    try:
-        pw = pwd.getpwuid(uid)
-    except KeyError:
-        continue
-    for pid in info["pids"]:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-    time.sleep(0.35)
-    penv = info["env"]
-    gui_vars = []
-    for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP"):
-        if penv.get(k):
-            gui_vars.append(f"{k}={penv[k]}")
-    if gui_vars:
-        subprocess.Popen(
-            ["sudo", "-u", pw.pw_name, "-H", "env"] + gui_vars + ["/usr/bin/python3", os.path.join(DEST_BIN, "securepc-tray.py")],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        subprocess.run(
-            ["sudo", "-u", pw.pw_name, "-H", "env"] + gui_vars + ["/usr/bin/python3", "-I", os.path.join(DEST_BIN, "securepc_x11_icon.py")],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=4,
-        )
+    spawn_as_user(pw, ["/usr/bin/python3", "-I", "-c", delayed_code])
 PY_HOT
     _w=0
     while [ "${_w}" -lt 30 ]; do

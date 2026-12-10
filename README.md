@@ -1,6 +1,6 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v2.3.2`)
+# SecurePC (`v2.3.3`)
 
 Autonomous Linux endpoint firewall, local network telemetry, multi-engine access topology & privilege analytics, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 

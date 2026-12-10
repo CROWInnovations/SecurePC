@@ -195,7 +195,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "2.3.2",
+        version: str = "2.3.3",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
     ):
         self.sock_path = sock_path
