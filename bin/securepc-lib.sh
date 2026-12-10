@@ -12,7 +12,7 @@
 PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
 export PATH
 
-SECUREPC_VERSION="1.3.0"
+SECUREPC_VERSION="2.2.0"
 SECUREPC_INSTALL_ROOT="/usr/local/lib/securepc"
 SECUREPC_CONF_DIR="/etc/securepc"
 SECUREPC_VAR_LIB="/var/lib/securepc"
@@ -23,8 +23,11 @@ FIREWALL_BACKEND="auto"
 OUTBOUND_BLOCK_ACTION="reject"
 ENABLE_IPV6="1"
 BLOCK_DOH_DOT="1"
+BLOCK_PUBLIC_QUIC="1"
+ENFORCE_SYSTEM_DNS_ONLY="0"
 BLOCK_PUBLIC_SSH="1"
 DEFAULT_DROP_INBOUND="1"
+ALLOW_LAN_INBOUND="1"
 INBOUND_LAN_TCP_PORTS="22,80,443"
 INBOUND_LAN_UDP_PORTS="443"
 INBOUND_PUBLIC_TCP_PORTS=""
@@ -34,6 +37,7 @@ ENABLE_NFQUEUE_DPI="1"
 NFQUEUE_NUM="5353"
 ENABLE_OPENSSL_PROBES="1"
 SANDBOX_LAN_ONLY_USERS=""
+EXTRA_BLOCKED_COUNTRIES=""
 
 securepc_resolve_paths() {
     # Caller may pass its resolved BIN_DIR as $1
@@ -90,8 +94,11 @@ securepc_load_conf() {
             OUTBOUND_BLOCK_ACTION)     OUTBOUND_BLOCK_ACTION="${_val}" ;;
             ENABLE_IPV6)               ENABLE_IPV6="${_val}" ;;
             BLOCK_DOH_DOT)             BLOCK_DOH_DOT="${_val}" ;;
+            BLOCK_PUBLIC_QUIC)         BLOCK_PUBLIC_QUIC="${_val}" ;;
+            ENFORCE_SYSTEM_DNS_ONLY)   ENFORCE_SYSTEM_DNS_ONLY="${_val}" ;;
             BLOCK_PUBLIC_SSH)          BLOCK_PUBLIC_SSH="${_val}" ;;
             DEFAULT_DROP_INBOUND)      DEFAULT_DROP_INBOUND="${_val}" ;;
+            ALLOW_LAN_INBOUND)         ALLOW_LAN_INBOUND="${_val}" ;;
             INBOUND_LAN_TCP_PORTS)     INBOUND_LAN_TCP_PORTS="${_val}" ;;
             INBOUND_LAN_UDP_PORTS)     INBOUND_LAN_UDP_PORTS="${_val}" ;;
             INBOUND_PUBLIC_TCP_PORTS)  INBOUND_PUBLIC_TCP_PORTS="${_val}" ;;
@@ -101,6 +108,7 @@ securepc_load_conf() {
             NFQUEUE_NUM)               NFQUEUE_NUM="${_val}" ;;
             ENABLE_OPENSSL_PROBES)     ENABLE_OPENSSL_PROBES="${_val}" ;;
             SANDBOX_LAN_ONLY_USERS)    SANDBOX_LAN_ONLY_USERS="${_val}" ;;
+            EXTRA_BLOCKED_COUNTRIES)   EXTRA_BLOCKED_COUNTRIES="${_val}" ;;
         esac
     done < "${_conf_file}"
 }

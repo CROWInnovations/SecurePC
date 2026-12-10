@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SecurePC — Linux Kernel Firewall, Local Network &amp; PQC Forensic Console</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- TOP COMPACT STATUS HEADER -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <svg class="shield-svg" id="topShield" viewBox="0 0 32 32" aria-hidden="true">
+        <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
+        <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
+      </svg>
+      <span class="brand-name">SECUREPC</span>
+      <span class="brand-ver" id="verBadge">v2.2.0</span>
+      <span class="chip chip-emerald" id="chipService">SERVICE ON</span>
+      <span class="chip chip-neutral" id="chipNic">NIC · detecting…</span>
+      <span class="chip chip-cyan" id="chipRates">↓ 0 B/s ↑ 0 B/s</span>
+      <span class="chip chip-emerald" id="chipFw">FW · ENFORCING</span>
+    </div>
+    <div class="topbar-right">
+      <span class="chip chip-pqc" id="chipPqc" title="Post-Quantum Cryptographic Database Status">PQC · ML-KEM-1024 · ML-DSA-87</span>
+      <button class="btn btn-sm btn-emerald" id="btnAck">Ack Alerts</button>
+    </div>
+  </header>
+
+  <!-- 6-CARD WINSECUREPC KPI SUMMARY STRIP -->
+  <section class="kpi-strip">
+    <div class="kpi-card">
+      <div class="kpi-lbl">ALLOWED ACTIVE</div>
+      <div class="kpi-val emerald" id="kAllowed">0</div>
+      <div class="kpi-sub" id="kAllowedSub">0 encrypted records</div>
+    </div>
+    <div class="kpi-card kpi-cyan">
+      <div class="kpi-lbl">LOCAL NETWORK (LAN)</div>
+      <div class="kpi-val cyan" id="kLanPeers">0</div>
+      <div class="kpi-sub" id="kLanSub">0 peers · 0 LAN flows</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">OUTBOUND BLOCKS</div>
+      <div class="kpi-val crimson" id="kOutBlk">0</div>
+      <div class="kpi-sub" id="kOutSub">Geo · Public SSH · DoH</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">INBOUND / NON-US</div>
+      <div class="kpi-val amber" id="kInBlk">0</div>
+      <div class="kpi-sub" id="kInSub">Perimeter drops &amp; flags</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">PQC VAULT &amp; CHAIN</div>
+      <div class="kpi-val emerald kpi-val-sm" id="kPqcAlg">ML-KEM-1024</div>
+      <div class="kpi-sub" id="kPqcSub">SQLCipher AES-256 · 0 ckpts</div>
+    </div>
+    <div class="kpi-card kpi-spark">
+      <div class="kpi-lbl">LIVE ACTIVITY (60S)</div>
+      <canvas id="rateSpark" width="240" height="42"></canvas>
+    </div>
+  </section>
+
+  <!-- TAB DECK BAR + INLINE QUICK BLOCK & FILTER -->
+  <nav class="deck-bar" role="tablist">
+    <div class="deck-tabs">
+      <button class="tab-btn active" data-tab="live">Live Connections</button>
+      <button class="tab-btn tab-cyan" data-tab="lan">Local Network (LAN)</button>
+      <button class="tab-btn tab-crimson" data-tab="blocked">Blocked <span class="tab-count" id="tabBlkCount">0</span></button>
+      <button class="tab-btn" data-tab="scanner">Logging &amp; Scanner</button>
+      <span class="tab-sep"></span>
+      <button class="tab-btn tab-orange" data-tab="policy">Region &amp; FVEY Policy</button>
+      <button class="tab-btn tab-amber" data-tab="forensics">Forensics</button>
+      <button class="tab-btn tab-crimson" data-tab="privesc">PrivEsc &amp; SUID</button>
+      <button class="tab-btn tab-emerald" data-tab="hardening">Hardening &amp; Twin</button>
+      <button class="tab-btn" data-tab="about">About</button>
+    </div>
+
+    <div class="deck-tools">
+      <div class="quick-block-group">
+        <span class="qb-lbl">Quick Block:</span>
+        <input type="text" id="quickBlockInput" class="input-inline" placeholder="IP, CIDR, or domain…" />
+        <button class="btn btn-sm btn-crimson" id="btnQuickBlockInline">Block</button>
+      </div>
+      <input type="text" id="globalFilter" class="input-inline filter-input" placeholder="Filter live flows…" />
+    </div>
+  </nav>
+
+  <!-- FULL-HEIGHT FRAMED WORKSPACE DECK -->
+  <main class="deck-frame" id="deckFrame">
+    <!-- TAB 1: LIVE CONNECTIONS -->
+    <section class="tab-pane active" id="pane-live">
+      <div class="pane-scroll">
+        <table class="data-table sortable" id="liveTable">
+          <thead>
+            <tr>
+              <th data-sort="ts_epoch">Time</th>
+              <th data-sort="direction">Dir</th>
+              <th data-sort="software">Process / Service</th>
+              <th data-sort="scope">Scope</th>
+              <th data-sort="src_ip">SRC</th>
+              <th data-sort="dst_ip">DST</th>
+              <th data-sort="domain">Domain / TLS</th>
+              <th data-sort="cert_summary">Cert</th>
+              <th data-sort="country_cc">CC</th>
+              <th data-sort="verdict">Firewall</th>
+            </tr>
+          </thead>
+          <tbody id="liveTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <div class="action-row">
+          <button class="btn btn-sm btn-amber" id="btnSelInvestigate" disabled>Investigate Selected</button>
+          <button class="btn btn-sm btn-cyan" id="btnSelCopy" disabled>Copy Flow &amp; Cert</button>
+          <button class="btn btn-sm btn-orange" id="btnSelTemp" disabled>Allow 15m</button>
+          <button class="btn btn-sm btn-crimson" id="btnSelBlock" disabled>Block Peer</button>
+        </div>
+        <div class="action-row">
+          <select id="liveScopeFilter" class="select-sm">
+            <option value="ALL">All Scopes</option>
+            <option value="PUBLIC">Public Only</option>
+            <option value="LAN">LAN / Docker Only</option>
+          </select>
+          <select id="liveVerdictFilter" class="select-sm">
+            <option value="ALL">All Verdicts</option>
+            <option value="ALLOWED">Allowed</option>
+            <option value="FLAGGED">Non-US</option>
+            <option value="BLOCKED">Blocked</option>
+          </select>
+          <label class="chk-inline"><input type="checkbox" id="liveDedup" checked /> Collapse Bursts</label>
+          <label class="chk-inline"><input type="checkbox" id="livePause" /> Pause</label>
+          <span class="muted mono" id="liveMeta">0 flows</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LOCAL NETWORK (LAN & CONTAINERS) -->
+    <section class="tab-pane" id="pane-lan">
+      <div class="lan-top-grid">
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>LOCAL INTERFACES &amp; DOCKER BRIDGES</span><span class="muted mono" id="lanNicCount">0</span></div>
+          <div id="lanInterfaces" class="subcard-scroll"></div>
+        </div>
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>ACTIVE LAN PEERS &amp; CONTAINERS</span><span class="muted mono" id="lanPeerCountHdr">0</span></div>
+          <div id="lanPeers" class="subcard-scroll"></div>
+        </div>
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>LOCAL LISTENING SERVICES &amp; PORTS</span><span class="muted mono" id="lanListenCount">0</span></div>
+          <div id="lanListeners" class="subcard-scroll"></div>
+        </div>
+      </div>
+
+      <div class="subcard subcard-flex mt-8">
+        <div class="subcard-hdr">
+          <span class="cyan">LIVE LOCAL NETWORK TRAFFIC (RFC1918 · DOCKER · LINK-LOCAL)</span>
+          <button class="btn btn-sm btn-cyan" id="btnRefreshLan">Refresh LAN Snapshot</button>
+        </div>
+        <div class="pane-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Dir</th>
+                <th>Status</th>
+                <th>Process / Container</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th>Proto / Port</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="lanTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: BLOCKED & ALERTS -->
+    <section class="tab-pane" id="pane-blocked">
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Category</th>
+              <th>Dir</th>
+              <th>Country</th>
+              <th>Process (PID)</th>
+              <th>Source</th>
+              <th>Destination</th>
+              <th>Domain / Note</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="blockedTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted">Hard-enforced threats: Public SSH, China, Russia, Iran, Middle East, DoH Bypass, Unsolicited Public Probes &amp; Custom Blocks</span>
+        <div class="action-row">
+          <button class="btn btn-sm" id="btnRefreshBlocked">Refresh</button>
+          <button class="btn btn-sm btn-emerald" id="btnAckTab">Acknowledge Queue</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: BLUE TEAM LOG SCANNER -->
+    <section class="tab-pane" id="pane-scanner">
+      <div class="scanner-strip">
+        <input type="text" id="scSearch" class="input-inline" placeholder="Search IP, domain, cmdline, service…" />
+        <select id="scScope" class="select-sm">
+          <option value="ALL">Scope: All</option>
+          <option value="PUBLIC">Public</option>
+          <option value="LAN">Private LAN</option>
+        </select>
+        <select id="scVerdict" class="select-sm">
+          <option value="ALL">Verdict: All</option>
+          <option value="BLOCKED">BLOCKED</option>
+          <option value="FLAGGED">FLAGGED (Non-US)</option>
+          <option value="ALLOWED">ALLOWED</option>
+        </select>
+        <input type="text" id="scCountry" class="input-inline input-xs" placeholder="CC (US/CN)" />
+        <input type="text" id="scIp" class="input-inline input-sm" placeholder="IP / Prefix" />
+        <input type="text" id="scPort" class="input-inline input-xs" placeholder="Port" />
+        <input type="text" id="scDomain" class="input-inline input-sm" placeholder="Domain / Cert" />
+        <input type="text" id="scPid" class="input-inline input-xs" placeholder="PID" />
+        <select id="scWindow" class="select-sm">
+          <option value="0">All History</option>
+          <option value="900">Last 15m</option>
+          <option value="3600">Last 1h</option>
+          <option value="86400">Last 24h</option>
+          <option value="604800">Last 7d</option>
+        </select>
+        <button class="btn btn-sm btn-emerald" id="btnRunScan">Scan SQLCipher DB</button>
+        <button class="btn btn-sm btn-cyan" id="btnExportSigned">Export ML-DSA-87 CSV</button>
+      </div>
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Timestamp</th>
+              <th>Verdict</th>
+              <th>Scope / Dir</th>
+              <th>Country</th>
+              <th>Process (PID)</th>
+              <th>Source → Destination</th>
+              <th>Domain / Cert</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="scannerTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted mono" id="scannerMeta">Ready — SQLCipher AES-256 + HMAC-SHA512</span>
+        <span class="muted">Every export includes a detached FIPS-204 ML-DSA-87 + SHA-512 signature file</span>
+      </div>
+    </section>
+
+    <!-- TAB 5: REGION & FVEY POLICY + PQC VAULT -->
+    <section class="tab-pane" id="pane-policy">
+      <div class="policy-top-grid">
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="emerald">POST-QUANTUM CRYPTOGRAPHIC VAULT &amp; AUDIT CHAIN</span>
+            <div class="action-row">
+              <button class="btn btn-sm btn-emerald" id="btnVerifyChain">Verify ML-DSA-87 Chain</button>
+              <button class="btn btn-sm btn-orange" id="btnRekeyDb">Rotate DEK (Rekey)</button>
+            </div>
+          </div>
+          <div class="subcard-scroll" id="pqcStatusBox">Loading PQC vault telemetry…</div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="orange">ALLOWLISTS, BLOCKLISTS, 15-MIN TEMP RULES &amp; VIRUSTOTAL</span>
+          </div>
+          <div class="subcard-scroll">
+            <div class="inline-form">
+              <input type="text" id="polTarget" class="input-inline" placeholder="IP, CIDR, or domain (e.g. 1.2.3.4/32 or example.com)" />
+              <button class="btn btn-sm btn-crimson" id="btnPolBlock">Block</button>
+              <button class="btn btn-sm btn-emerald" id="btnPolAllow">Allow</button>
+              <button class="btn btn-sm btn-orange" id="btnPolTemp">Allow 15m</button>
+            </div>
+            <div class="inline-form mt-6">
+              <input type="password" id="vtKeyInput" class="input-inline" placeholder="Optional VirusTotal API key (PQC-encrypted, strictly on-demand)" />
+              <button class="btn btn-sm btn-cyan" id="btnSaveVtKey">Save Key</button>
+            </div>
+            <div id="policyListsBox" class="mt-8"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="subcard subcard-flex mt-8">
+        <div class="subcard-hdr">
+          <span class="orange">239-COUNTRY WORLDWIDE PERIMETER POLICY MATRIX (FVEY HIGHLIGHTED)</span>
+          <div class="action-row">
+            <input type="text" id="countrySearch" class="input-inline input-sm" placeholder="Search country or ISO…" />
+            <button class="btn btn-sm btn-orange" id="btnApplyCountries">Apply Extra Blocks</button>
+          </div>
+        </div>
+        <div class="pane-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Block</th>
+                <th>ISO</th>
+                <th>Country / Territory</th>
+                <th>Tier</th>
+                <th>IPv4 Spans</th>
+                <th>Current Policy</th>
+              </tr>
+            </thead>
+            <tbody id="countriesTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: PROCESS FORENSICS & FLOW GRAPH (WINSECUREPC LAYOUT) -->
+    <section class="tab-pane" id="pane-forensics">
+      <div class="forensics-bar">
+        <span class="muted">Observed Process:</span>
+        <select id="observedProcSelect" class="select-sm select-wide">
+          <option value="">— Select an active or recent process —</option>
+        </select>
+        <input type="number" id="forensicsPidInput" class="input-inline input-xs" placeholder="PID…" min="1" />
+        <button class="btn btn-sm btn-emerald" id="btnRunForensics">Investigate</button>
+        <div class="spacer"></div>
+        <div class="action-row" id="forensicResponseBtns"></div>
+      </div>
+
+      <!-- TOP FULL-WIDTH FLOW GRAPH CARD -->
+      <div class="subcard graph-panel">
+        <div class="subcard-hdr">
+          <span class="crimson">PROCESS EXECUTION, PACKAGE, BROWSER &amp; NETWORK FLOW GRAPH</span>
+          <div class="action-row">
+            <label class="chk-inline"><input type="checkbox" data-leg="ancestry" checked /> Ancestry</label>
+            <label class="chk-inline"><input type="checkbox" data-leg="children" checked /> Children</label>
+            <label class="chk-inline"><input type="checkbox" data-leg="network" checked /> Network</label>
+            <label class="chk-inline"><input type="checkbox" data-leg="browser" checked /> Browser Tabs</label>
+            <span class="tab-sep"></span>
+            <button class="btn btn-sm" id="btnCollapseAll" title="Collapse all downstream branches">Collapse Branches</button>
+            <button class="btn btn-sm" id="btnExpandAll" title="Expand all collapsed branches">Expand All</button>
+            <button class="btn btn-sm" id="btnResetLayout" title="Reset dragged card positions">Reset Layout</button>
+            <span class="tab-sep"></span>
+            <button class="btn btn-sm" id="btnZoomOut">−</button>
+            <span class="mono muted" id="zoomPct">100%</span>
+            <button class="btn btn-sm" id="btnZoomIn">+</button>
+            <button class="btn btn-sm btn-cyan" id="btnZoomFit">Fit</button>
+            <button class="btn btn-sm btn-amber" id="btnSaveSvg">Save SVG</button>
+          </div>
+        </div>
+        <div class="graph-stage" id="flowGraphStage">
+          <div class="empty-state">Select a process from the dropdown above or double-click any row in Live Connections / LAN to build its interactive execution &amp; network flow graph.</div>
+        </div>
+        <div class="graph-legend">
+          <span><i class="dot dot-orange"></i> Source / Parent</span>
+          <span><i class="dot dot-crimson"></i> Investigated Process / Blocked</span>
+          <span><i class="dot dot-emerald"></i> Allowed / Verified</span>
+          <span><i class="dot dot-cyan"></i> Private LAN / Browser Tab</span>
+          <span><i class="dot dot-amber"></i> Child / Warning</span>
+          <span class="spacer"></span>
+          <span class="muted" id="graphNodeMeta">Drag cards freely to move · [−] collapses branch · Right-click parent to expand · Click card for details</span>
+        </div>
+      </div>
+
+      <!-- BOTTOM FORENSICS DOSSIER CARDS (2-COL + 3-COL) -->
+      <div class="forensics-bottom-grid mt-8">
+        <div class="subcard">
+          <div class="subcard-hdr"><span class="amber">PROCESS LINEAGE &amp; EXECUTABLE IDENTITY</span></div>
+          <div class="subcard-scroll" id="fCardIdentity"><div class="muted">No process selected.</div></div>
+        </div>
+        <div class="subcard">
+          <div class="subcard-hdr"><span class="cyan">PACKAGE INTEGRITY, CONTAINER &amp; THREAT HEURISTICS</span></div>
+          <div class="subcard-scroll" id="fCardIntegrity"><div class="muted">No process selected.</div></div>
+        </div>
+        <div class="subcard">
+          <div class="subcard-hdr"><span class="emerald">OPEN SOCKETS, BROWSER TABS &amp; RECENT FLOWS</span></div>
+          <div class="subcard-scroll" id="fCardNetwork"><div class="muted">No process selected.</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: PRIVESC, SUID & USERSPACE ROOT AUDIT -->
+    <section class="tab-pane" id="pane-privesc">
+      <div class="privesc-summary-strip" id="privescSummaryStrip">
+        <div class="priv-pill"><span class="pill-lbl">CRITICAL LPE</span><b class="crimson mono" id="pCrit">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">HIGH RISK</span><b class="orange mono" id="pHigh">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">MEDIUM REVIEW</span><b class="amber mono" id="pMed">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">SUID / SGID</span><b class="cyan mono" id="pSuid">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">CAPABILITIES</span><b class="cyan mono" id="pCap">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">USERSPACE ROOT</span><b class="crimson mono" id="pUserRoot">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">SUDOERS RULES</span><b class="amber mono" id="pSudo">0</b></div>
+      </div>
+
+      <div class="scanner-strip mt-6">
+        <input type="text" id="peSearch" class="input-inline" placeholder="Filter path, binary, package, sudoers rule…" />
+        <select id="peSev" class="select-sm">
+          <option value="ACTIONABLE">Severity: Critical / High / Medium</option>
+          <option value="ALL">Severity: All (incl. Baseline Info)</option>
+          <option value="critical">Critical Only</option>
+          <option value="high">High Only</option>
+          <option value="medium">Medium Only</option>
+          <option value="info">Baseline Info Only</option>
+        </select>
+        <select id="peCat" class="select-sm">
+          <option value="ALL">Category: All</option>
+          <option value="SUID/SGID">SUID / SGID Binaries</option>
+          <option value="CAPABILITY">Linux File Capabilities</option>
+          <option value="USERSPACE-ROOT">Userspace Root Executables</option>
+          <option value="WRITABLE-PATH-EXEC">Writable PATH Executables</option>
+          <option value="ROOT-SERVICE-TARGET">Root Service Targets</option>
+          <option value="SUDOERS">Sudoers Rules</option>
+          <option value="LD-PRELOAD">LD_PRELOAD Hooks</option>
+        </select>
+        <button class="btn btn-sm btn-emerald" id="btnRunPrivesc">Run Full SUID &amp; PrivEsc Scan</button>
+        <button class="btn btn-sm btn-cyan" id="btnExportPrivesc">Export ML-DSA-87 Signed Report</button>
+        <div class="spacer"></div>
+        <span class="muted mono" id="peMeta">Click Scan to audit SUID/SGID, capabilities, userspace root files &amp; sudoers</span>
+      </div>
+
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Category</th>
+              <th>Bits / Tag</th>
+              <th>Owner</th>
+              <th>Mode</th>
+              <th>Package</th>
+              <th>File Path / Sudoers Line</th>
+              <th>Privilege Escalation Risk &amp; Explanation</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="privescTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 8: SELF-AWARE HARDENING, PERSISTENCE HUNTER & SYSTEM TWIN -->
+    <section class="tab-pane" id="pane-hardening">
+      <div class="harden-top-grid">
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="emerald">SELF-AWARE HARDENING POSTURE &amp; CNSA 2.0 CRYPTO</span>
+            <span class="badge b-allowed" id="hPqcTierBadge">CNSA-2.0-FULL-DUAL</span>
+          </div>
+          <div class="harden-hero-body">
+            <div class="harden-score-box">
+              <div class="harden-score-num emerald" id="hScoreNum">--</div>
+              <div class="harden-score-sub" id="hScoreGrade">Grade -- · Scanning</div>
+            </div>
+            <div class="harden-kpis">
+              <div class="h-mini"><span class="muted">Pass</span><b class="emerald" id="hPass">0</b></div>
+              <div class="h-mini"><span class="muted">Warn</span><b class="amber" id="hWarn">0</b></div>
+              <div class="h-mini"><span class="muted">Fail</span><b class="crimson" id="hFail">0</b></div>
+              <div class="h-mini"><span class="muted">Guarded</span><b class="cyan" id="hConflict">0</b></div>
+              <div class="h-mini"><span class="muted">Fixable</span><b class="emerald" id="hFixable">0</b></div>
+              <div class="h-mini"><span class="muted">Healed</span><b class="cyan" id="hHealed">0</b></div>
+            </div>
+          </div>
+          <div class="harden-actions">
+            <select id="hProfile" class="select-sm" title="Hardening Profile">
+              <option value="auto">Profile: Auto-Detect</option>
+              <option value="workstation">Profile: Workstation (GUI Safe)</option>
+              <option value="server">Profile: Server (Headless)</option>
+              <option value="strict">Profile: Strict</option>
+              <option value="audit-only">Profile: Audit-Only (Read-Only)</option>
+            </select>
+            <button class="btn btn-sm btn-cyan" id="btnHardenScan">Rescan</button>
+            <button class="btn btn-sm btn-emerald" id="btnHardenApplyTierA">Apply Safe Tier-A Bundle</button>
+            <button class="btn btn-sm btn-cyan" id="btnHardenHeal">Run Self-Heal Now</button>
+            <button class="btn btn-sm btn-orange" id="btnHardenRollback">Rollback Last</button>
+            <button class="btn btn-sm" id="btnHardenExport">Export Dual-PQC Report</button>
+          </div>
+        </div>
+
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr">
+            <span class="cyan">CONTINUOUS SYSTEM TWIN · WORKLOAD GUARDRAILS &amp; DRIFT</span>
+            <span class="badge b-lan" id="hDriftBadge">TWIN SYNCED</span>
+          </div>
+          <div class="subcard-scroll" id="hTwinBox">
+            <div class="muted">Loading live hardware, kernel, LSM, and workload self-awareness…</div>
+          </div>
+          <div class="harden-actions">
+            <button class="btn btn-sm" id="btnHardenHistory">Drift, Self-Heal &amp; Rollback Log</button>
+            <button class="btn btn-sm btn-emerald" id="btnHardenBaseline">Accept Current Baseline</button>
+            <div class="spacer"></div>
+            <span class="muted mono" id="hMeta">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="scanner-strip mt-8">
+        <input type="text" id="hSearch" class="input-inline" placeholder="Search check ID, sysctl key, persistence path…" />
+        <select id="hStatusFilter" class="select-sm">
+          <option value="ACTIONABLE">Show: Fail, Warn &amp; Guarded</option>
+          <option value="ALL">Show: All Checks</option>
+          <option value="FAIL">Fail Only</option>
+          <option value="WARN">Warn Only</option>
+          <option value="PASS">Pass Only</option>
+          <option value="SKIPPED_CONFLICT">Workload-Guarded Only</option>
+        </select>
+        <select id="hDomainFilter" class="select-sm">
+          <option value="ALL">Domain: All</option>
+          <option value="Kernel & Memory">Kernel &amp; Memory</option>
+          <option value="Network Stack">Network Stack</option>
+          <option value="Persistence Hunter">Persistence Hunter</option>
+          <option value="Identity & SSH">Identity &amp; SSH</option>
+          <option value="MAC & Boot">MAC &amp; Boot</option>
+          <option value="Crypto & Integrity">Crypto &amp; Integrity</option>
+        </select>
+        <div class="spacer"></div>
+        <span class="muted">Tier A = Safe Auto-Heal · Tier B = Workload-Guarded · Tier C = Advisory Only (Never Auto-Mutated)</span>
+      </div>
+
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Tier</th>
+              <th>Status</th>
+              <th>Domain</th>
+              <th>Control &amp; Self-Aware Analysis</th>
+              <th>Current</th>
+              <th>Recommended</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="hardenTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 9: ABOUT & GITHUB VERSION UPDATER -->
+    <section class="tab-pane" id="pane-about">
+      <div class="about-hero">
+        <div class="about-hero-left">
+          <svg class="shield-svg shield-lg" viewBox="0 0 32 32" aria-hidden="true">
+            <polygon class="shield-bg" points="16,2 28.5,6.2 27,18 16,30 5,18 3.5,6.2" />
+            <path class="shield-inner" d="M16 7 L23 9.5 L22 17 L16 24.5 L10 17 L9 9.5 Z" />
+          </svg>
+          <div>
+            <div class="about-title">SecurePC for Linux <span class="badge b-allowed" id="aboutInstalledVer">v2.2.0</span></div>
+            <div class="muted">Autonomous Linux Defense, Local Network Telemetry, Deep Process Forensics, Self-Healing Hardening &amp; CNSA 2.0 PQC Audit Suite</div>
+            <div class="about-links mt-6">
+              <span>Developed by: <b class="emerald">CROW Innovations</b></span>
+              <span>·</span>
+              <a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">https://CROWinnovations.com ↗</a>
+              <span>·</span>
+              <a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">github.com/CROWInnovations/SecurePC ↗</a>
+              <span>·</span>
+              <span>License: <b>GNU GPL v3.0</b> · Copyright (C) 2026 CROW Innovations · Provided "AS IS"</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="about-grid mt-8">
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="emerald">GITHUB RELEASE &amp; SEMANTIC VERSION UPDATER</span>
+            <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
+          </div>
+          <div class="subcard-scroll">
+            <table class="kv-table">
+              <tr><td>Repository</td><td class="cyan">CROWInnovations/SecurePC (branch: main &amp; SemVer tags)</td></tr>
+              <tr><td>Installed Version</td><td><b class="emerald" id="updLocalVer">v2.2.0</b></td></tr>
+              <tr><td>GitHub Latest</td><td><b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></td></tr>
+              <tr><td>Version Check</td><td id="updComparison">Click "Check GitHub for Updates" to compare Semantic Versions (major.minor.patch).</td></tr>
+              <tr><td>Last Checked</td><td id="updCheckedAt">—</td></tr>
+            </table>
+            <div class="action-row mt-8" style="flex-wrap:wrap">
+              <button class="btn btn-cyan" id="btnCheckUpdates">Check GitHub for Updates</button>
+              <button class="btn btn-emerald" id="btnInstallUpdate" disabled>Install Newer Version from GitHub</button>
+              <button class="btn btn-orange" id="btnForceUpdate">Force Reinstall from GitHub</button>
+            </div>
+            <div class="muted mt-8" id="updNotes">
+              Checks verified HTTPS (TLS 1.2+) against GitHub's <code>VERSION</code> and release tags using strict Semantic Versioning. Updating preserves <code>/etc/securepc/*</code> policies, <code>/var/lib/securepc/keys/*</code> PQC keys, and <code>/var/log/securepc/*</code> audit logs.
+            </div>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-hdr"><span class="cyan">SECURITY ARCHITECTURE &amp; CAPABILITY MATRIX</span></div>
+          <div class="subcard-scroll">
+            <table class="kv-table">
+              <tr><td>Perimeter Engine</td><td>Dual-stack atomic <code>nftables</code> (<code>table inet securepc</code>) + <code>iptables/ipset</code> + Solaris <code>pf</code> fallback</td></tr>
+              <tr><td>DPI &amp; Anti-Bypass</td><td>Fail-safe <code>NFQUEUE</code> (<code>--queue-bypass</code>) DNS QNAME, TLS SNI, HTTP Host &amp; covert Public SSH detection + DoH/DoT/DoQ blocking</td></tr>
+              <tr><td>LAN Protection</td><td><code>ALLOW_LAN_INBOUND="1"</code> with silent L2/L3 broadcast/multicast drops &amp; dedicated Local Network / Docker view</td></tr>
+              <tr><td>PQC Forensic DB</td><td><code>SQLCipher AES-256-CBC + HMAC-SHA512</code> wrapped with <b>FIPS-203 Hybrid ML-KEM-1024 + X448</b> &amp; dual-signed with <b>FIPS-204 ML-DSA-87 + FIPS-205 SLH-DSA-SHA2-256f</b> (NSA CNSA 2.0)</td></tr>
+              <tr><td>Hardening &amp; Twin</td><td>Cross-distro System Twin self-awareness, 43 fault-isolated hardening &amp; persistence checks, workload conflict guardrails, transactional Dual-PQC rollback &amp; continuous self-healing</td></tr>
+              <tr><td>Process &amp; PrivEsc</td><td>Interactive draggable/collapsible <code>/proc</code> Flow Graph, ELF SHA-256, <code>dpkg/rpm</code> integrity, fileless/reverse-shell detection, SUID/capabilities/userspace-root/sudoers scanner &amp; on-demand VirusTotal</td></tr>
+              <tr><td>Privilege Guard</td><td>Read-only Unix IPC (<code>0660 root:securepc</code>) + Polkit (<code>pkexec</code>) gating for all firewall, process response &amp; update actions</td></tr>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- BOTTOM STATUS FOOTER -->
+  <footer class="statusbar">
+    <span id="footLeft">Service Running · Enforcing (nftables) · Fail-Safe NFQUEUE Bypass Active</span>
+    <span class="emerald mono" id="footRight">SQLCipher AES-256 · Hybrid ML-KEM-1024 + X25519 · ML-DSA-87 · 239 CC Tracked</span>
+  </footer>
+
+  <!-- MODAL FOR CERT / VIRUSTOTAL / NODE INSPECTOR -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal">
+      <div class="modal-hdr">
+        <span id="modalTitle">Inspector</span>
+        <button class="btn btn-sm" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

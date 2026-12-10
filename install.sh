@@ -21,13 +21,16 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && p
 SRC_BIN_DIR="${SCRIPT_DIR}/bin"
 SRC_ETC_DIR="${SCRIPT_DIR}/etc"
 SRC_LISTS_DIR="${SCRIPT_DIR}/lists"
+SRC_WEB_DIR="${SCRIPT_DIR}/web"
 
 INSTALL_ROOT="/usr/local/lib/securepc"
 DEST_BIN_DIR="${INSTALL_ROOT}/bin"
+DEST_WEB_DIR="${INSTALL_ROOT}/web"
 CONF_DIR="/etc/securepc"
 VAR_LIB_DIR="/var/lib/securepc"
 DEST_LISTS_DIR="${VAR_LIB_DIR}/lists"
 DEST_RULES_DIR="${VAR_LIB_DIR}/rules"
+DEST_KEYS_DIR="${VAR_LIB_DIR}/keys"
 VAR_LOG_DIR="/var/log/securepc"
 
 BACKEND_OPT=""
@@ -185,8 +188,9 @@ if [ "$(uname -s)" = "Linux" ]; then
 fi
 
 echo "==> [2/8] Installing hardened root-owned runtime (/usr/local/lib/securepc) & config (/etc/securepc)..."
-install -d -o root -g root -m 0755 "${INSTALL_ROOT}" "${DEST_BIN_DIR}" "${CONF_DIR}" "${VAR_LIB_DIR}" "${DEST_LISTS_DIR}"
+install -d -o root -g root -m 0755 "${INSTALL_ROOT}" "${DEST_BIN_DIR}" "${DEST_WEB_DIR}" "${CONF_DIR}" "${VAR_LIB_DIR}" "${DEST_LISTS_DIR}"
 install -d -o root -g root -m 0750 "${DEST_RULES_DIR}"
+install -d -o root -g root -m 0700 "${DEST_KEYS_DIR}" "${VAR_LIB_DIR}/hardening" "${VAR_LIB_DIR}/hardening/snapshots" "${VAR_LIB_DIR}/hardening/quarantine"
 
 # Install runtime executables & libraries owned strictly by root:root (eliminates /home LPE risk)
 for f in \
@@ -201,11 +205,31 @@ for f in \
     build-ip-lists.py \
     securepc-browser-policy.py \
     securepc_geo_cert.py \
+    securepc_pqc_crypto.py \
+    securepc_platform.py \
+    securepc_hardening.py \
+    securepc_remediate.py \
+    securepc_cli_ui.py \
+    securepc_db.py \
+    securepc_forensics.py \
+    securepc_privesc_scanner.py \
+    securepc_ipc.py \
+    securepc-console.py \
+    securepc-tray.py \
+    securepc-admin-helper \
     securepc-lookup.py \
     securepc-update.py \
     securepc-monitor.py; do
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
+if [ -d "${SRC_WEB_DIR}" ]; then
+    for wf in index.html styles.css app.js; do
+        [ -f "${SRC_WEB_DIR}/${wf}" ] && install -o root -g root -m 0644 "${SRC_WEB_DIR}/${wf}" "${DEST_WEB_DIR}/${wf}"
+    done
+fi
+if [ -d /usr/share/polkit-1/actions ] && [ -f "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" ]; then
+    install -o root -g root -m 0644 "${SRC_ETC_DIR}/com.crowinnovations.securepc.policy" /usr/share/polkit-1/actions/com.crowinnovations.securepc.policy
+fi
 install -o root -g root -m 0755 "${SCRIPT_DIR}/uninstall.sh" "${INSTALL_ROOT}/uninstall.sh"
 if [ -f "${SCRIPT_DIR}/VERSION" ]; then
     install -o root -g root -m 0644 "${SCRIPT_DIR}/VERSION" "${INSTALL_ROOT}/VERSION"
@@ -260,13 +284,35 @@ fi
 if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*DEFAULT_DROP_INBOUND=' "${CONF_DIR}/securepc.conf" 2>/dev/null; then
     cat <<'EOF' >> "${CONF_DIR}/securepc.conf"
 
-# Default-drop all unsolicited inbound connections and block unused ports by
-# default (1 = enforce default-drop inbound policy, 0 = only drop blocked regions).
+# Default-drop all unsolicited Public Internet inbound connections and block
+# unused public ports by default (1 = enforce default-drop inbound policy,
+# 0 = only drop hard-blocked threat regions).
 DEFAULT_DROP_INBOUND="1"
+ALLOW_LAN_INBOUND="1"
 INBOUND_LAN_TCP_PORTS="22,80,443"
 INBOUND_LAN_UDP_PORTS="443"
 INBOUND_PUBLIC_TCP_PORTS=""
 INBOUND_PUBLIC_UDP_PORTS=""
+EOF
+fi
+if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*ALLOW_LAN_INBOUND=' "${CONF_DIR}/securepc.conf" 2>/dev/null; then
+    cat <<'EOF' >> "${CONF_DIR}/securepc.conf"
+
+# Allow legitimate unicast Private RFC1918 / Link-Local / ULA LAN & local
+# container bridge inbound connections (audited in private-lan.log) while
+# keeping Public Internet default-dropped (1 = allow all unicast LAN inbound,
+# 0 = restrict LAN strictly to INBOUND_LAN_TCP_PORTS / INBOUND_LAN_UDP_PORTS).
+ALLOW_LAN_INBOUND="1"
+EOF
+fi
+if [ -f "${CONF_DIR}/securepc.conf" ] && ! grep -qE '^[[:space:]]*BLOCK_PUBLIC_QUIC=' "${CONF_DIR}/securepc.conf" 2>/dev/null; then
+    cat <<'EOF' >> "${CONF_DIR}/securepc.conf"
+
+# Block outbound public QUIC / HTTP/3 (UDP/443) with instant ICMP Port Unreachable
+# so browsers cleanly fall back to inspected TCP/443 TLS 1.3 (<1ms) and cannot
+# bypass synchronous NFQUEUE SNI domain inspection.
+BLOCK_PUBLIC_QUIC="1"
+ENFORCE_SYSTEM_DNS_ONLY="0"
 EOF
 fi
 
@@ -405,6 +451,17 @@ Hidden=false
 X-GNOME-Autostart-enabled=true
 EOF
         chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/autostart" "${TARGET_HOME}/.config/autostart/securepc-login-alert.desktop" 2>/dev/null || true
+        cat <<EOF > "${TARGET_HOME}/.config/autostart/securepc-tray.desktop"
+[Desktop Entry]
+Type=Application
+Name=SecurePC System Tray Shield
+Comment=Live SecurePC firewall shield in the system tray with offline forensic console launcher
+Exec=/usr/bin/python3 ${DEST_BIN_DIR}/securepc-tray.py
+Terminal=false
+Hidden=false
+X-GNOME-Autostart-enabled=true
+EOF
+        chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/autostart/securepc-tray.desktop" 2>/dev/null || true
     fi
 fi
 
@@ -459,18 +516,42 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
+RuntimeDirectory=securepc
+RuntimeDirectoryMode=0750
 ExecStart=/usr/bin/python3 -I -u ${DEST_BIN_DIR}/securepc-monitor.py
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
 RestartSec=2
 PrivateTmp=yes
 ProtectSystem=full
+ReadWritePaths=/etc/sysctl.d /etc/ssh/sshd_config.d /var/lib/securepc /var/log/securepc
 ProtectHome=read-only
 UMask=0027
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=256
+LimitNOFILE=4096
+OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+    if [ -d /etc/logrotate.d ]; then
+        cat <<'EOF' > /etc/logrotate.d/securepc
+/var/log/securepc/*.log /var/log/securepc/*.jsonl {
+    size 25M
+    rotate 4
+    compress
+    delaycompress
+    copytruncate
+    missingok
+    notifempty
+    create 0640 root securepc
+}
+EOF
+        chmod 0644 /etc/logrotate.d/securepc
+    fi
 
     cat <<EOF > /etc/systemd/system/securepc-geoip-update.service
 [Unit]
@@ -515,7 +596,13 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl start securepc-firewall.service
     systemctl restart securepc-monitor.service
     systemctl start securepc-geoip-update.timer
-    sleep 1
+    _w=0
+    while [ "${_w}" -lt 30 ]; do
+        [ -S /run/securepc/control.sock ] && break
+        sleep 0.2
+        _w=$((_w + 1))
+    done
+    sleep 0.5
     echo ""
     /usr/local/bin/securepc doctor || true
 else

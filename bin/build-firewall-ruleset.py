@@ -49,9 +49,20 @@ DOH_IPV4_RAW = [
     # ControlD
     "76.76.2.0/24", "76.76.10.0/24",
     # Mullvad DNS
-    "194.242.2.2/32", "194.242.2.3/32", "194.242.2.4/32",
+    "194.242.2.2/32", "194.242.2.3/32", "194.242.2.4/32", "194.242.2.5/32",
+    "194.242.2.6/32", "194.242.2.9/32",
     # Quad101 (TWNIC)
     "101.101.101.101/32", "101.102.103.104/32",
+    # DNS.SB / Switch / Wikimedia / FFMUC / LibreDNS / Applied-Privacy / Digitale Gesellschaft
+    "185.222.222.222/32", "45.11.45.11/32",
+    "130.59.31.248/32", "130.59.31.251/32",
+    "185.71.138.138/32",
+    "5.1.66.255/32", "185.150.99.255/32",
+    "116.202.176.26/32",
+    "146.255.56.98/32",
+    "185.95.218.42/32", "185.95.218.43/32",
+    # Cloudflare secondary DoH / ODoH
+    "104.16.248.248/32", "104.16.249.248/32", "172.64.36.1/32", "172.64.36.2/32",
 ]
 
 DOH_IPV6_RAW = [
@@ -77,7 +88,14 @@ DOH_IPV6_RAW = [
     # ControlD
     "2606:1a40::/32",
     # Mullvad
-    "2a07:e340::2/128", "2a07:e340::3/128",
+    "2a07:e340::2/128", "2a07:e340::3/128", "2a07:e340::4/128", "2a07:e340::5/128",
+    "2a07:e340::6/128", "2a07:e340::9/128",
+    # DNS.SB / Switch / Wikimedia / FFMUC / Digitale Gesellschaft
+    "2a09::/32", "2a11::/32",
+    "2001:620:0:ff::2/128", "2001:620:0:ff::3/128",
+    "2001:67c:930::1/128",
+    "2001:678:e68:f000::/64",
+    "2a05:fc84::42/128", "2a05:fc84::43/128",
 ]
 
 LAN_IPV4_RAW = [
@@ -114,8 +132,11 @@ def parse_conf(conf_path: str) -> dict[str, str]:
         "OUTBOUND_BLOCK_ACTION": "reject",
         "ENABLE_IPV6": "1",
         "BLOCK_DOH_DOT": "1",
+        "BLOCK_PUBLIC_QUIC": "1",
+        "ENFORCE_SYSTEM_DNS_ONLY": "0",
         "BLOCK_PUBLIC_SSH": "1",
         "DEFAULT_DROP_INBOUND": "1",
+        "ALLOW_LAN_INBOUND": "1",
         "INBOUND_LAN_TCP_PORTS": "22,80,443",
         "INBOUND_LAN_UDP_PORTS": "443",
         "INBOUND_PUBLIC_TCP_PORTS": "",
@@ -125,6 +146,7 @@ def parse_conf(conf_path: str) -> dict[str, str]:
         "NFQUEUE_NUM": "5353",
         "ENABLE_OPENSSL_PROBES": "1",
         "SANDBOX_LAN_ONLY_USERS": "",
+        "EXTRA_BLOCKED_COUNTRIES": "",
     }
     if not conf_path or not os.path.isfile(conf_path):
         return cfg
@@ -167,11 +189,26 @@ def collapse_cidrs(items: Iterable[str]) -> tuple[list[str], list[str]]:
     return c4, c6
 
 
-def read_cidr_file(path: str) -> tuple[list[str], list[str]]:
+def read_cidr_file(path: str, min_v4_prefix: int = 0, min_v6_prefix: int = 0) -> tuple[list[str], list[str]]:
     if not path or not os.path.isfile(path):
         return [], []
+    filtered: list[str] = []
     with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return collapse_cidrs(f)
+        for raw in f:
+            tok = raw.split("#", 1)[0].strip()
+            if not tok:
+                continue
+            tok = tok.split()[0]
+            try:
+                net = ipaddress.ip_network(tok, strict=False)
+                if net.version == 4 and (net.prefixlen < min_v4_prefix or (min_v4_prefix > 0 and net.is_unspecified)):
+                    continue
+                if net.version == 6 and (net.prefixlen < min_v6_prefix or (min_v6_prefix > 0 and net.is_unspecified)):
+                    continue
+                filtered.append(str(net))
+            except ValueError:
+                continue
+    return collapse_cidrs(filtered)
 
 
 def resolve_existing_uids(user_spec: str) -> list[tuple[str, int]]:
@@ -194,13 +231,51 @@ def resolve_existing_uids(user_spec: str) -> list[tuple[str, int]]:
     return resolved
 
 
-def load_all_sets(lists_dir: str, conf_dir: str) -> dict[str, list[str]]:
+def read_geoip_countries(tsv_path: str, country_codes: set[str]) -> list[str]:
+    """Extract collapsed CIDRs for selected 2-letter ISO country codes from world-geoip-v*.tsv."""
+    if not country_codes or not tsv_path or not os.path.isfile(tsv_path):
+        return []
+    raw_cidrs: list[str] = []
+    try:
+        with open(tsv_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line or line[0] == "#":
+                    continue
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 4 and parts[2].upper() in country_codes:
+                    raw_cidrs.append(parts[3].strip())
+    except Exception:
+        return []
+    c4, c6 = collapse_cidrs(raw_cidrs)
+    return c4 if "v4" in os.path.basename(tsv_path) else c6
+
+
+def filter_safe_allow_cidrs(cidrs: list[str], ipv6: bool = False) -> list[str]:
+    """AUD-08: Reject overly broad allowlist CIDRs (0.0.0.0/0, ::/0, < /16 v4, < /48 v6)."""
+    min_pfx = 48 if ipv6 else 16
+    safe: list[str] = []
+    for tok in cidrs:
+        try:
+            net = ipaddress.ip_network(tok, strict=False)
+            if net.prefixlen < min_pfx or net.is_unspecified:
+                continue
+            safe.append(str(net))
+        except ValueError:
+            continue
+    return safe
+
+
+def load_all_sets(lists_dir: str, conf_dir: str, cfg: dict[str, str] | None = None) -> dict[str, list[str]]:
     lan_v4, _ = collapse_cidrs(LAN_IPV4_RAW)
     _, lan_v6 = collapse_cidrs(LAN_IPV6_RAW)
     doh_v4, _ = collapse_cidrs(DOH_IPV4_RAW)
     _, doh_v6 = collapse_cidrs(DOH_IPV6_RAW)
 
-    custom_allow_v4, custom_allow_v6 = read_cidr_file(os.path.join(conf_dir, "allowlist-ips.txt"))
+    custom_allow_v4, custom_allow_v6 = read_cidr_file(
+        os.path.join(conf_dir, "allowlist-ips.txt"),
+        min_v4_prefix=16,
+        min_v6_prefix=48,
+    )
     custom_blk_v4, custom_blk_v6 = read_cidr_file(os.path.join(conf_dir, "blocklist-ips.txt"))
 
     beijing_v4, _ = read_cidr_file(os.path.join(lists_dir, "beijing-cidrs.txt"))
@@ -214,6 +289,14 @@ def load_all_sets(lists_dir: str, conf_dir: str) -> dict[str, list[str]]:
     _, ru_v6 = read_cidr_file(os.path.join(lists_dir, "ru-ipv6-cidrs.txt"))
     _, ir_v6 = read_cidr_file(os.path.join(lists_dir, "ir-ipv6-cidrs.txt"))
     _, me_v6 = read_cidr_file(os.path.join(lists_dir, "me-ipv6-cidrs.txt"))
+
+    extra_ccs = {
+        tok.strip().upper()
+        for tok in re.split(r"[\s,]+", ((cfg or {}).get("EXTRA_BLOCKED_COUNTRIES", "") or "").strip())
+        if re.match(r"^[A-Za-z]{2}$", tok.strip())
+    }
+    extra_geo_v4 = read_geoip_countries(os.path.join(lists_dir, "world-geoip-v4.tsv"), extra_ccs)
+    extra_geo_v6 = read_geoip_countries(os.path.join(lists_dir, "world-geoip-v6.tsv"), extra_ccs)
 
     return {
         "lan_v4": lan_v4,
@@ -234,6 +317,8 @@ def load_all_sets(lists_dir: str, conf_dir: str) -> dict[str, list[str]]:
         "ru_v6": ru_v6,
         "ir_v6": ir_v6,
         "me_v6": me_v6,
+        "extra_geo_v4": extra_geo_v4,
+        "extra_geo_v6": extra_geo_v6,
     }
 
 
@@ -310,8 +395,11 @@ def _pf_port_set(items: list[tuple[int, int]]) -> str:
 def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_uids: list[tuple[str, int]]) -> str:
     enable_v6 = cfg.get("ENABLE_IPV6", "1") == "1"
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
+    block_quic = cfg.get("BLOCK_PUBLIC_QUIC", "1") == "1"
+    sys_dns_only = cfg.get("ENFORCE_SYSTEM_DNS_ONLY", "0") == "1"
     block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     default_drop_in = cfg.get("DEFAULT_DROP_INBOUND", "1") == "1"
+    allow_lan_in = cfg.get("ALLOW_LAN_INBOUND", "1") == "1"
     lan_tcp = parse_port_spec(cfg.get("INBOUND_LAN_TCP_PORTS", "22,80,443"))
     lan_udp = parse_port_spec(cfg.get("INBOUND_LAN_UDP_PORTS", "443"))
     pub_tcp = parse_port_spec(cfg.get("INBOUND_PUBLIC_TCP_PORTS", ""))
@@ -339,6 +427,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         ("ru_v4", sets["ru_v4"]),
         ("ir_v4", sets["ir_v4"]),
         ("me_v4", sets["me_v4"]),
+        ("extra_geo_v4", sets["extra_geo_v4"]),
     ]
     for sname, elems in v4_set_defs:
         out.extend(_nft_set_block(sname, "ipv4_addr", elems))
@@ -348,6 +437,11 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         "        type ipv4_addr",
         "        flags timeout",
         "        timeout 1h",
+        "    }",
+        "    set temp_allow_v4 {",
+        "        type ipv4_addr",
+        "        flags interval, timeout",
+        "        timeout 15m",
         "    }",
     ])
 
@@ -361,6 +455,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             ("ru_v6", sets["ru_v6"]),
             ("ir_v6", sets["ir_v6"]),
             ("me_v6", sets["me_v6"]),
+            ("extra_geo_v6", sets["extra_geo_v6"]),
         ]
         for sname, elems in v6_set_defs:
             out.extend(_nft_set_block(sname, "ipv6_addr", elems))
@@ -369,6 +464,11 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             "        type ipv6_addr",
             "        flags timeout",
             "        timeout 1h",
+            "    }",
+            "    set temp_allow_v6 {",
+            "        type ipv6_addr",
+            "        flags interval, timeout",
+            "        timeout 15m",
             "    }",
         ])
 
@@ -382,6 +482,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         ("blk_me", "ME-IP"),
         ("blk_dyn", "DYN-DOM"),
         ("blk_custom", "CUSTOM-BLK"),
+        ("blk_extra_geo", "GEO-POLICY"),
         ("blk_doh", "DOH-BYPASS"),
         ("blk_pub_ssh", "PUBLIC-SSH"),
         ("blk_sandbox", "SANDBOX-UID"),
@@ -397,6 +498,9 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         out.append("    }")
 
     out.extend([
+        "    chain blk_quic {",
+        "        counter reject with icmpx type port-unreachable",
+        "    }",
         "    chain blk_inbound {",
         '        limit rate 120/minute burst 40 packets log prefix "[SECUREPC-BLK:INBOUND] " level warn',
         "        counter drop",
@@ -409,6 +513,11 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
 
     # Shared Egress Enforcement Chain (invoked by both host output and container forward)
     out.append("    chain egress_enforce {")
+    out.append('        ip daddr @temp_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:ALLOW] " level warn flags skuid')
+    out.append("        ip daddr @temp_allow_v4 accept")
+    if enable_v6:
+        out.append('        ip6 daddr @temp_allow_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:ALLOW] " level warn flags skuid')
+        out.append("        ip6 daddr @temp_allow_v6 accept")
     if sets["custom_allow_v4"]:
         out.append('        ip daddr @custom_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:ALLOW] " level warn flags skuid')
         out.append("        ip daddr @custom_allow_v4 accept")
@@ -437,26 +546,40 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
     out.append("        ip daddr @ru_v4 jump blk_ru")
     out.append("        ip daddr @ir_v4 jump blk_ir")
     out.append("        ip daddr @me_v4 jump blk_me")
+    if sets["extra_geo_v4"]:
+        out.append("        ip daddr @extra_geo_v4 jump blk_extra_geo")
     if enable_v6:
         out.append("        ip6 daddr @cn_v6 jump blk_cn")
         out.append("        ip6 daddr @ru_v6 jump blk_ru")
         out.append("        ip6 daddr @ir_v6 jump blk_ir")
         out.append("        ip6 daddr @me_v6 jump blk_me")
+        if sets["extra_geo_v6"]:
+            out.append("        ip6 daddr @extra_geo_v6 jump blk_extra_geo")
 
     # Inspect DNS queries BEFORE LAN allowlist so local router DNS (192.168.x.1:53) is also protected
     if use_nfq:
         out.append(f"        meta l4proto {{ tcp, udp }} th dport {{ 53, 5353 }} queue num {qnum} bypass")
 
     # Log and allow private RFC1918 / link-local LAN traffic (excluding multicast/broadcast noise)
-    out.append('        ip daddr @lan_v4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
+    out.append('        ip daddr @lan_v4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } fib daddr type != { broadcast, multicast } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
     out.append("        ip daddr @lan_v4 accept")
     if enable_v6:
-        out.append('        ip6 daddr @lan_v6 ip6 daddr != ff00::/8 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
+        out.append('        ip6 daddr @lan_v6 ip6 daddr != ff00::/8 fib daddr type != { broadcast, multicast } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:LAN] " level warn flags skuid')
         out.append("        ip6 daddr @lan_v6 accept")
 
     # Default-block outbound SSH (TCP 22) to all Public Internet IPs & domains
     if block_pub_ssh:
         out.append("        tcp dport 22 jump blk_pub_ssh")
+
+    # AUD-02: Optional strict system-DNS-only mode (blocks external port 53 while preserving LAN/Tailscale CGNAT)
+    if sys_dns_only:
+        out.append("        meta nfproto ipv4 ip daddr != 100.64.0.0/10 meta l4proto { tcp, udp } th dport 53 jump blk_doh")
+        if enable_v6:
+            out.append("        meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 jump blk_doh")
+
+    # AUD-03: Block outbound public QUIC/HTTP3 (UDP/443) so browsers cleanly fall back to inspected TCP/443 TLS 1.3
+    if block_quic:
+        out.append("        udp dport 443 jump blk_quic")
 
     # Log every NEW outbound public internet connection
     out.append('        ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-OUT:NET] " level warn flags skuid')
@@ -465,7 +588,7 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
     if use_nfq:
         out.append(
             f"        meta l4proto tcp tcp flags & (syn | fin | rst) == 0 "
-            f"ct original packets <= 6 queue num {qnum} bypass"
+            f"ct original packets <= 10 queue num {qnum} bypass"
         )
 
     out.append("        ct state established,related accept")
@@ -492,6 +615,11 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             "        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept",
             "        ip6 nexthdr ipv6-icmp icmpv6 type { echo-reply, destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept",
         ])
+    out.append('        ip saddr @temp_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
+    out.append("        ip saddr @temp_allow_v4 accept")
+    if enable_v6:
+        out.append('        ip6 saddr @temp_allow_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
+        out.append("        ip6 saddr @temp_allow_v6 accept")
     if sets["custom_allow_v4"]:
         out.append('        ip saddr @custom_allow_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
         out.append("        ip saddr @custom_allow_v4 accept")
@@ -515,6 +643,8 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         "        ip saddr @ir_v4 jump blk_inbound",
         "        ip saddr @me_v4 jump blk_inbound",
     ])
+    if sets["extra_geo_v4"]:
+        out.append("        ip saddr @extra_geo_v4 jump blk_inbound")
     if enable_v6:
         out.extend([
             "        ip6 saddr @cn_v6 jump blk_inbound",
@@ -522,25 +652,46 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             "        ip6 saddr @ir_v6 jump blk_inbound",
             "        ip6 saddr @me_v6 jump blk_inbound",
         ])
+        if sets["extra_geo_v6"]:
+            out.append("        ip6 saddr @extra_geo_v6 jump blk_inbound")
 
     if default_drop_in:
+        # Silently drop L2/L3 broadcast & multicast chatter (including directed subnet
+        # broadcasts such as 192.168.x.255) after DHCP/NDP so discovery noise never
+        # triggers [SECUREPC-BLK:UNSOLICITED-IN] threat alerts.
+        out.append("        meta pkttype { broadcast, multicast } counter drop")
+        out.append("        fib daddr type { broadcast, multicast } counter drop")
+        out.append("        ip daddr { 224.0.0.0/4, 255.255.255.255 } counter drop")
+        if enable_v6:
+            out.append("        ip6 daddr ff00::/8 counter drop")
         out.append("        ip saddr @lan_v4 ip protocol icmp icmp type echo-request accept")
         if enable_v6:
             out.append("        ip6 saddr @lan_v6 ip6 nexthdr ipv6-icmp icmpv6 type echo-request accept")
-        if lan_tcp:
-            pset = _nft_port_set(lan_tcp)
-            out.append(f'        ip saddr @lan_v4 tcp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
-            out.append(f"        ip saddr @lan_v4 tcp dport {pset} accept")
+        # AUD-13: Always allow local container/VM bridge inbound traffic independently of physical LAN policy
+        out.append('        iifname { "docker0", "br-*", "podman*", "virbr*" } ip saddr @lan_v4 accept')
+        if enable_v6:
+            out.append('        iifname { "docker0", "br-*", "podman*", "virbr*" } ip6 saddr @lan_v6 accept')
+        if allow_lan_in:
+            out.append('        ip saddr @lan_v4 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+            out.append("        ip saddr @lan_v4 accept")
             if enable_v6:
-                out.append(f'        ip6 saddr @lan_v6 tcp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
-                out.append(f"        ip6 saddr @lan_v6 tcp dport {pset} accept")
-        if lan_udp:
-            pset = _nft_port_set(lan_udp)
-            out.append(f'        ip saddr @lan_v4 ip daddr != {{ 224.0.0.0/4, 255.255.255.255 }} udp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
-            out.append(f"        ip saddr @lan_v4 ip daddr != {{ 224.0.0.0/4, 255.255.255.255 }} udp dport {pset} accept")
-            if enable_v6:
-                out.append(f'        ip6 saddr @lan_v6 ip6 daddr != ff00::/8 udp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
-                out.append(f"        ip6 saddr @lan_v6 udp dport {pset} accept")
+                out.append('        ip6 saddr @lan_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+                out.append("        ip6 saddr @lan_v6 accept")
+        else:
+            if lan_tcp:
+                pset = _nft_port_set(lan_tcp)
+                out.append(f'        ip saddr @lan_v4 tcp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+                out.append(f"        ip saddr @lan_v4 tcp dport {pset} accept")
+                if enable_v6:
+                    out.append(f'        ip6 saddr @lan_v6 tcp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+                    out.append(f"        ip6 saddr @lan_v6 tcp dport {pset} accept")
+            if lan_udp:
+                pset = _nft_port_set(lan_udp)
+                out.append(f'        ip saddr @lan_v4 udp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+                out.append(f"        ip saddr @lan_v4 udp dport {pset} accept")
+                if enable_v6:
+                    out.append(f'        ip6 saddr @lan_v6 udp dport {pset} ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn')
+                    out.append(f"        ip6 saddr @lan_v6 udp dport {pset} accept")
         if pub_tcp:
             pset = _nft_port_set(pub_tcp)
             out.append(f'        tcp dport {pset} ct state new limit rate 300/minute burst 100 packets log prefix "[SECUREPC-IN:NET] " level warn')
@@ -549,19 +700,16 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
             pset = _nft_port_set(pub_udp)
             out.append(f'        udp dport {pset} ct state new limit rate 300/minute burst 100 packets log prefix "[SECUREPC-IN:NET] " level warn')
             out.append(f"        udp dport {pset} accept")
-        out.append("        ip daddr { 224.0.0.0/4, 255.255.255.255 } counter drop")
-        if enable_v6:
-            out.append("        ip6 daddr ff00::/8 counter drop")
         out.append("        udp dport { 67, 68, 137, 138, 1900, 5353 } counter drop")
         out.append("        jump blk_unsolicited")
     else:
         out.extend([
-            '        ip saddr @lan_v4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
+            '        ip saddr @lan_v4 meta pkttype host ip daddr != { 224.0.0.0/4, 255.255.255.255 } ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
             "        ip saddr @lan_v4 accept",
         ])
         if enable_v6:
             out.extend([
-                '        ip6 saddr @lan_v6 ip6 daddr != ff00::/8 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
+                '        ip6 saddr @lan_v6 meta pkttype host ip6 daddr != ff00::/8 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:LAN] " level warn',
                 "        ip6 saddr @lan_v6 accept",
             ])
         out.append('        ct state new limit rate 300/minute burst 100 packets log prefix "[SECUREPC-IN:NET] " level warn')
@@ -709,6 +857,7 @@ def generate_iptables_family(
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
     block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     default_drop_in = cfg.get("DEFAULT_DROP_INBOUND", "1") == "1"
+    allow_lan_in = cfg.get("ALLOW_LAN_INBOUND", "1") == "1"
     lan_tcp = parse_port_spec(cfg.get("INBOUND_LAN_TCP_PORTS", "22,80,443"))
     lan_udp = parse_port_spec(cfg.get("INBOUND_LAN_UDP_PORTS", "443"))
     pub_tcp = parse_port_spec(cfg.get("INBOUND_PUBLIC_TCP_PORTS", ""))
@@ -875,19 +1024,31 @@ def generate_iptables_family(
 
     if default_drop_in:
         if ipv6:
+            lines.append(f"-A {prefix}_IN -m addrtype --dst-type MULTICAST -j DROP")
+            lines.append(f"-A {prefix}_IN -d ff00::/8 -j DROP")
             lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p ipv6-icmp --icmpv6-type echo-request -j RETURN")
         else:
+            lines.append(f"-A {prefix}_IN -m addrtype --dst-type BROADCAST -j DROP")
+            lines.append(f"-A {prefix}_IN -m addrtype --dst-type MULTICAST -j DROP")
+            lines.append(f"-A {prefix}_IN -d 224.0.0.0/4 -j DROP")
+            lines.append(f"-A {prefix}_IN -d 255.255.255.255/32 -j DROP")
             lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p icmp --icmp-type echo-request -j RETURN")
-        for ch_ports in _ipt_port_chunks(lan_tcp):
+        if allow_lan_in:
             lines.append(
-                f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p tcp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
+                f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
             )
-            lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p tcp -m multiport --dports {ch_ports} -j RETURN")
-        for ch_ports in _ipt_port_chunks(lan_udp):
-            lines.append(
-                f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p udp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
-            )
-            lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p udp -m multiport --dports {ch_ports} -j RETURN")
+            lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -j RETURN")
+        else:
+            for ch_ports in _ipt_port_chunks(lan_tcp):
+                lines.append(
+                    f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p tcp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
+                )
+                lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p tcp -m multiport --dports {ch_ports} -j RETURN")
+            for ch_ports in _ipt_port_chunks(lan_udp):
+                lines.append(
+                    f'-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p udp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:LAN] " --log-level 4'
+                )
+                lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_lan src -p udp -m multiport --dports {ch_ports} -j RETURN")
         for ch_ports in _ipt_port_chunks(pub_tcp):
             lines.append(
                 f'-A {prefix}_IN -p tcp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 300/min --limit-burst 100 -j LOG --log-prefix "[SECUREPC-IN:NET] " --log-level 4'
@@ -898,11 +1059,6 @@ def generate_iptables_family(
                 f'-A {prefix}_IN -p udp -m multiport --dports {ch_ports} -m conntrack --ctstate NEW -m limit --limit 300/min --limit-burst 100 -j LOG --log-prefix "[SECUREPC-IN:NET] " --log-level 4'
             )
             lines.append(f"-A {prefix}_IN -p udp -m multiport --dports {ch_ports} -j RETURN")
-        if ipv6:
-            lines.append(f"-A {prefix}_IN -d ff00::/8 -j DROP")
-        else:
-            lines.append(f"-A {prefix}_IN -d 224.0.0.0/4 -j DROP")
-            lines.append(f"-A {prefix}_IN -d 255.255.255.255/32 -j DROP")
         lines.append(f"-A {prefix}_IN -p udp -m multiport --dports 67,68,137,138,1900,5353 -j DROP")
         lines.append(f"-A {prefix}_IN -j {prefix}_BLK_UNSOL_IN")
     else:
@@ -921,6 +1077,7 @@ def generate_solaris_pf(cfg: dict[str, str], sets: dict[str, list[str]]) -> str:
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
     block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     default_drop_in = cfg.get("DEFAULT_DROP_INBOUND", "1") == "1"
+    allow_lan_in = cfg.get("ALLOW_LAN_INBOUND", "1") == "1"
     lan_tcp = parse_port_spec(cfg.get("INBOUND_LAN_TCP_PORTS", "22,80,443"))
     lan_udp = parse_port_spec(cfg.get("INBOUND_LAN_UDP_PORTS", "443"))
     pub_tcp = parse_port_spec(cfg.get("INBOUND_PUBLIC_TCP_PORTS", ""))
@@ -967,10 +1124,13 @@ def generate_solaris_pf(cfg: dict[str, str], sets: dict[str, list[str]]) -> str:
             lines.append("pass in quick from <securepc_custom_allow> to any keep state")
         lines.append("pass in quick inet proto icmp from <securepc_lan> to any")
         lines.append("pass in quick inet6 proto ipv6-icmp all")
-        if lan_tcp:
-            lines.append(f"pass in quick proto tcp from <securepc_lan> to any port {_pf_port_set(lan_tcp)} keep state")
-        if lan_udp:
-            lines.append(f"pass in quick proto udp from <securepc_lan> to any port {_pf_port_set(lan_udp)} keep state")
+        if allow_lan_in:
+            lines.append("pass in quick from <securepc_lan> to any keep state")
+        else:
+            if lan_tcp:
+                lines.append(f"pass in quick proto tcp from <securepc_lan> to any port {_pf_port_set(lan_tcp)} keep state")
+            if lan_udp:
+                lines.append(f"pass in quick proto udp from <securepc_lan> to any port {_pf_port_set(lan_udp)} keep state")
         if pub_tcp:
             lines.append(f"pass in quick proto tcp from any to any port {_pf_port_set(pub_tcp)} keep state")
         if pub_udp:
@@ -1003,7 +1163,7 @@ def main() -> int:
 
     os.makedirs(args.out_dir, mode=0o750, exist_ok=True)
     cfg = parse_conf(os.path.join(args.conf_dir, "securepc.conf"))
-    sets = load_all_sets(args.lists_dir, args.conf_dir)
+    sets = load_all_sets(args.lists_dir, args.conf_dir, cfg=cfg)
     sandbox_uids = resolve_existing_uids(cfg.get("SANDBOX_LAN_ONLY_USERS", ""))
 
     if args.backend == "nftables":

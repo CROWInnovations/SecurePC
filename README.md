@@ -1,24 +1,52 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v1.3.0`)
+# SecurePC (`v2.2.0`)
 
-Host-level firewall enforcement, default-drop inbound & unused-port blocking, regional IP/domain blocking, outbound Public SSH blocking, anti-DoH/DoT enforcement, and process-level (`PID`, `PPID`, `User`, `Service`, `Binary`) connection auditing for Linux and Solaris/illumos.
+Autonomous Linux endpoint firewall, local network telemetry, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 
 - **Docs:** [`CHANGELOG.md`](./CHANGELOG.md) · [`IP-AND-RANGE-INVENTORY.md`](./IP-AND-RANGE-INVENTORY.md) · [`VERSION`](./VERSION)
+- **Author:** [CROW Innovations](https://CROWinnovations.com) · **License:** [GNU GPL v3.0](./LICENSE)
 
-## Capabilities & Features
+---
 
-- **Multi-Backend Kernel Firewall:** Automatically selects dual-stack `nftables` (`table inet securepc`) on modern Linux, falls back to `iptables` + `ip6tables` + `ipset` on legacy kernels, and supports Solaris `pf` (`solaris_ipf`) with early-boot `systemd` persistence (`Before=network-pre.target`).
-- **Default-Drop Inbound & Unused Port Blocking:** Drops all unsolicited inbound connections from the public Internet by default (`policy drop`) and restricts Private LAN inbound access strictly to configured service ports (`22,80,443` TCP and `443` UDP by default), blocking all unused ports (`1–65535`) while permitting `ESTABLISHED,RELATED` replies, DHCP, and RFC 4890 ICMP/ICMPv6 control traffic.
-- **Regional IP & Domain Blocking:** Blocks inbound, outbound, and container-forwarded IPv4/IPv6 traffic for China (`.cn`, `.中国`, Beijing ASNs, `aliyuncs.com`), Russia (`.ru`, `.su`, `.рф`), Iran (`.ir`, `.ایران`), and 16 Middle East country allocations (`AE, BH, CY, EG, IL, IQ, JO, KW, LB, OM, PS, QA, SA, SY, TR, YE`), plus admin-defined custom blocklists.
-- **Public Internet SSH Blocking:** Blocks outbound SSH to public Internet destinations on `TCP/22` and drops covert `SSH-` protocol handshakes on non-standard ports via synchronous `NFQUEUE` inspection (while allowing Private LAN SSH and `/etc/securepc/allowlist-ips.txt`).
-- **Encrypted DNS & SNI Anti-Bypass:** Blocks DoT/DoQ (`TCP/UDP 853`) and public DoH resolvers (`TCP/UDP 443`), installs OS-level Firefox & Chromium/Chrome/Brave/Edge policies (`DnsOverHttpsMode=off`, `EncryptedClientHelloEnabled=false`), and inspects outbound DNS QNAMEs, TLS `ClientHello` SNI, and HTTP `Host` headers.
-- **Worldwide GeoIP, X.509 & Private/LAN Auditing:** Maps connections across ~264k IPv4 and ~71k IPv6 RIR ranges, inspects remote TLS certificates by IP, flags Non-US traffic on login, tracks inbound/outbound Private LAN (`RFC1918` / link-local / ULA) traffic, and attributes both client and listening sockets to exact local processes in tamper-protected `0750` `/var/log/securepc` logs.
-- **Direct GitHub Self-Update:** Checks `CROWInnovations/SecurePC` over verified HTTPS and updates the local installation in place when a newer release is available while preserving `/etc/securepc/*` policies and `/var/log/securepc/*` audit logs.
+## Console & Forensics Showcase
+
+### Live Connections, Local Network & PQC Telemetry
+Color-coded real-time visibility across Allowed, Private LAN / Docker, Flagged Non-US, and Blocked flows, paired with a native GTK3 system tray shield out of window space and a `127.0.0.1`-only offline web console.
+
+![SecurePC Live Connections Console](./assets/console-live.png)
+
+### Deep Process Forensics & Interactive Flow Graph
+Trace `/proc` parent ancestry, child binaries, browser tab correlation, ELF SHA-256 hashes, `dpkg`/`rpm` package integrity, and live network endpoints on a free-range draggable & branch-collapsible SVG canvas (`[−]`/`[+N]`, magnetic snap guides, right-click expand, SVG export, and on-demand VirusTotal lookup).
+
+![SecurePC Interactive Process Forensics Graph](./assets/console-forensics.png)
+
+### Self-Aware Hardening, Persistence Hunter & Continuous System Twin
+Cross-distro hardware, kernel, LSM (`AppArmor`/`SELinux`), and workload (`Docker`, `WireGuard`, `Tailscale`, `NVIDIA`, `Chromium`) awareness with automatic conflict guardrails, 4-tier blast-radius safety gating, transactional Dual-PQC rollback snapshots, and continuous self-healing.
+
+![SecurePC Hardening and System Twin Console](./assets/console-hardening.png)
+
+### PrivEsc & SUID Audit Scanner
+Audits SUID/SGID binaries (with batched package verification & GTFOBins detection), Linux file capabilities, root-owned/writable executables in user space, root systemd targets, `/etc/ld.so.preload`, and `/etc/sudoers*` rules with signed report export.
+
+![SecurePC PrivEsc and SUID Audit Scanner](./assets/console-privesc.png)
+
+---
+
+## Core Capabilities
+
+- **Multi-Backend Kernel Firewall & Anti-Bypass:** Dual-stack atomic `nftables` (`table inet securepc`) with `iptables`/`ipset` and Solaris `pf` fallback. Default-drop public inbound (`policy drop`), regional IP/domain blocking (China, Russia, Iran, 16 Middle East countries + 239-country FVEY matrix), outbound Public SSH blocking (`TCP/22` + split-packet DPI), silent anti-QUIC (`UDP/443`) fallback, and DoT/DoQ (`853`) + DoH (`443`) + browser policy enforcement.
+- **Verdict-First NFQUEUE DPI:** Issues kernel verdicts immediately before `/proc` correlation via a bounded worker pool, with 2 KiB per-flow TCP prefix reassembly defeating segmented `"SSH-"` and TLS ClientHello SNI evasion.
+- **NIST FIPS 203/204/205 & NSA CNSA 2.0 PQC Vault:** Encrypts forensic logs in `SQLCipher` (`AES-256-CBC + HMAC-SHA512`) wrapped with **Hybrid `X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM`**, hash-chained with **`ML-DSA-87`**, and dual-family co-signed with stateless hash-based **`SLH-DSA-SHA2-256f`** (with automatic `.bak` self-healing and 4-tier cross-distro fallback).
+- **Self-Aware Hardening & Continuous Self-Healing:** Adapts kernel & network rules to active workloads, applies isolated drop-ins (`99-securepc-hardening.conf`) with post-apply health checks & automatic error-correcting rollback, heals drifted Tier-A controls & corrupted drop-ins, and tracks drift in SQLCipher.
+- **Strict Privilege Separation:** Read-only Unix IPC (`0660 root:securepc` with concurrency & SSRF guards), single-use console bootstrap nonces, exact-port CSRF protection, and zero-cache Polkit (`auth_admin`) gating for all privileged actions.
+- **Direct GitHub SemVer Updater:** Verifies Semantic Versions against `CROWInnovations/SecurePC` over TLS 1.2+ in both the CLI (`securepc update`) and the Console **About** tab while preserving `/etc/securepc/*`, PQC keys, and audit logs.
+
+---
 
 ## Install & Update
 
-Requires Linux (or Solaris 11.4), `python3` (standard library only), `openssl`, and `iproute2`.
+Requires Linux (or Solaris 11.4), `python3`, `openssl`, and `iproute2` (installer automatically installs `libsqlcipher`, `python3-cryptography`, and GTK3 tray libraries when available):
 
 ```bash
 git clone https://github.com/CROWInnovations/SecurePC.git
@@ -26,65 +54,63 @@ cd SecurePC
 sudo ./install.sh
 ```
 
-Installer flags:
-- `--backend <auto|nftables|iptables|solaris_ipf>` — Force a specific firewall backend
-- `--no-browser-policy` — Skip Firefox/Chromium DoH & ECH lock policies
-- `--no-public-ssh-block` — Allow outbound public Internet SSH (`BLOCK_PUBLIC_SSH="0"`)
+Installer flags: `--backend <auto|nftables|iptables|solaris_ipf>`, `--no-browser-policy`, `--no-public-ssh-block`.
 
-Check for updates and upgrade in place directly from GitHub:
+Check or upgrade from GitHub:
 
 ```bash
-securepc --update --check           # Check GitHub version without modifying the system
-sudo securepc --update              # Update local SecurePC installation if GitHub is newer
+securepc update --check
+sudo securepc update
 ```
 
-## CLI Options (`securepc`)
+---
+
+## CLI Reference (`securepc`)
 
 | Command | Description |
 | :--- | :--- |
-| `securepc status` | Show version, active firewall backend, inbound/outbound posture & service status |
-| `securepc doctor` | Run 8-point security, default-drop inbound, NFQUEUE, policy & permission check |
-| `securepc outbound [N]` | Show recent outbound Internet connections |
-| `securepc lan [N]` | Show recent Private / LAN inbound & outbound connections (`private`) |
-| `securepc non-us [N]` | Show flagged Non-US connections & unread login summary |
-| `securepc blocked [N]` | Show blocked attempts (Unsolicited Inbound, Public SSH, CN, RU, IR, ME, DoH) |
-| `securepc connections [N]` | Show recent tracked connections across all protocols |
-| `securepc lookup <TARGET>` | Attribute traffic by domain, IP, program name, or `PID` |
-| `securepc cert <IP> [PORT] [SNI]` | Inspect RIR GeoIP country & OpenSSL X.509 certificate for an IP |
-| `securepc banner` | Preview interactive Console/SSH login traffic summary |
-| `securepc version` | Print installed SecurePC version (`--version`, `-v`) |
-| `securepc update [--check\|--force]` | Check GitHub & update local installation if newer (`--update`, `-u`) |
-| `sudo securepc allow <CIDR>` | Add IP/CIDR to `/etc/securepc/allowlist-ips.txt` & reload |
-| `sudo securepc block <TARGET>` | Add IP/CIDR or domain suffix to `/etc/securepc/blocklist-*` & reload |
-| `sudo securepc ack` | Clear unread login alert queues (preserves historical logs) |
-| `sudo securepc update-lists` | Rebuild RIR GeoIP & ASN CIDR tables from upstream feeds & reload |
-| `sudo securepc reload [--backend X]` | Atomically reload firewall rules, browser policies & daemon |
-| `sudo securepc uninstall [OPTIONS]` | Cleanly remove services, rules & hooks (`--dry-run`, `--yes`, `--purge`) |
+| `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console |
+| `securepc tray` | Start the native GTK3 System Tray Shield |
+| `securepc status` / `doctor` | Show active backend/posture or run the 10-point health & PQC vault check |
+| `securepc forensics <PID>` | Run deep `/proc` process forensics & execution graph on a PID |
+| `securepc privesc [--all]` | Audit SUID/SGID, Linux capabilities, userspace-root files & sudoers |
+| `securepc harden scan [--all]` | Run the self-aware 43-check hardening & persistence posture audit |
+| `sudo securepc harden apply TIER_A_BUNDLE` | Transactionally apply safe Tier-A fixes with Dual-PQC rollback snapshot |
+| `sudo securepc harden rollback --last` | Instantly revert the latest (or `--all`) hardening transaction |
+| `sudo securepc heal` | Run immediate self-healing verification & repair across all subsystems |
+| `securepc twin` | Print live System Twin hardware, LSM, workload & safety guardrail report |
+| `securepc db-verify` / `sudo securepc db-rekey` | Verify `ML-DSA-87` + `SHA-512` chain or rotate the PQC-wrapped SQLCipher DEK |
+| `securepc outbound\|lan\|non-us\|blocked [N]` | Inspect categorized network telemetry & blocked attempts |
+| `securepc lookup <TARGET>` / `cert <IP>` | Attribute traffic by domain/IP/PID or inspect GeoIP + X.509 certificate |
+| `sudo securepc allow\|block\|allow-temp <TARGET>` | Update permanent or 15-minute kernel-timeout policy rules |
+| `securepc update [--check\|--force]` | Check GitHub SemVer & upgrade in place |
+| `sudo securepc reload` / `uninstall` | Atomically reload firewall/daemon or cleanly uninstall |
+
+---
 
 ## Configuration (`/etc/securepc/securepc.conf`)
 
-Reload after editing with `sudo securepc reload`:
+Apply edits with `sudo securepc reload`:
 
-| Setting | Default | Values / Purpose |
+| Setting | Default | Purpose |
 | :--- | :--- | :--- |
-| `FIREWALL_BACKEND` | `"auto"` | `auto`, `nftables`, `iptables`, `solaris_ipf` |
-| `DEFAULT_DROP_INBOUND` | `"1"` | `1` (drop unsolicited inbound & block unused ports) or `0` |
-| `INBOUND_LAN_TCP_PORTS` | `"22,80,443"` | Allowed Private LAN TCP ports/ranges (all other ports dropped) |
-| `INBOUND_LAN_UDP_PORTS` | `"443"` | Allowed Private LAN UDP ports/ranges (all other ports dropped) |
-| `INBOUND_PUBLIC_TCP_PORTS` | `""` | Allowed Public Internet TCP ports (empty = block all) |
-| `INBOUND_PUBLIC_UDP_PORTS` | `""` | Allowed Public Internet UDP ports (empty = block all) |
-| `OUTBOUND_BLOCK_ACTION` | `"reject"` | `reject` (fast TCP RST / ICMP reject) or `drop` (silent) |
-| `ENABLE_IPV6` | `"1"` | `1` (enforce IPv6 GeoIP/DPI & default-drop) or `0` |
-| `BLOCK_DOH_DOT` | `"1"` | `1` (block DoT/DoQ `853` & public DoH resolvers) or `0` |
-| `BLOCK_PUBLIC_SSH` | `"1"` | `1` (block public Internet SSH on `TCP/22` + DPI) or `0` |
-| `ENFORCE_BROWSER_POLICIES` | `"1"` | `1` (lock browser DoH=off & ECH=false) or `0` |
-| `ENABLE_NFQUEUE_DPI` | `"1"` | `1` (synchronous DNS/SNI/HTTP/SSH payload inspection) or `0` |
-| `NFQUEUE_NUM` | `"5353"` | Netfilter queue number used by `securepc-monitor.service` |
-| `ENABLE_OPENSSL_PROBES` | `"1"` | `1` (inspect X.509 certificates on allowed public IPs) or `0` |
-| `SANDBOX_LAN_ONLY_USERS` | `""` | Space-separated local usernames restricted to RFC1918 LAN only |
+| `FIREWALL_BACKEND` | `"auto"` | `auto`, `nftables`, `iptables`, or `solaris_ipf` |
+| `DEFAULT_DROP_INBOUND` | `"1"` | Default-drop unsolicited public inbound traffic (`policy drop`) |
+| `ALLOW_LAN_INBOUND` | `"1"` | Allow audited unicast RFC1918 LAN inbound (container bridges always allowed independently) |
+| `INBOUND_LAN_TCP_PORTS` / `UDP` | `"22,80,443"` / `"443"` | Allowed physical LAN ports when `ALLOW_LAN_INBOUND="0"` |
+| `BLOCK_DOH_DOT` | `"1"` | Block DoT/DoQ (`853`) & public DoH resolvers (`443`) + SNI bypasses |
+| `BLOCK_PUBLIC_QUIC` | `"1"` | Silently reject public `UDP/443` so browsers use inspected TCP/443 TLS 1.3 |
+| `ENFORCE_SYSTEM_DNS_ONLY` | `"0"` | Optional strict mode blocking direct external port 53 (exempts LAN/Tailscale/Docker) |
+| `BLOCK_PUBLIC_SSH` | `"1"` | Block outbound public `TCP/22` and non-standard port `SSH-` handshakes |
+| `ENABLE_NFQUEUE_DPI` | `"1"` | Synchronous verdict-first DNS/SNI/HTTP/SSH inspection (`NFQUEUE_NUM="5353"`) |
+| `ENFORCE_BROWSER_POLICIES` | `"1"` | Lock off DoH & ECH in Firefox, Chrome, Chromium, Brave, Edge & Vivaldi |
+| `EXTRA_BLOCKED_COUNTRIES` | `""` | Additional 2-letter ISO country codes to block (e.g. `"KP,BY"`) |
+| `SANDBOX_LAN_ONLY_USERS` | `""` | Local usernames restricted strictly to RFC1918 LAN communication |
 
-Custom policy files in `/etc/securepc/`: `allowlist-ips.txt`, `blocklist-ips.txt`, `blocklist-domains.txt`.
+Custom policy files in `/etc/securepc/`: `allowlist-ips.txt` (enforces min `/16` v4 & `/48` v6), `blocklist-ips.txt`, `blocklist-domains.txt`.
+
+---
 
 ## License
 
-Copyright (C) 2026 [CROW Innovations](https://crowinnovations.com). Licensed under the [GNU General Public License v3.0](./LICENSE).
+Copyright (C) 2026 [CROW Innovations](https://CROWinnovations.com). Licensed under the [GNU General Public License v3.0](./LICENSE). Provided "AS IS" without warranty of any kind.

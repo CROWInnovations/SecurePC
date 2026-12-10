@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""
+SecurePC — Privileged Polkit Admin Helper (securepc-admin-helper)
+Author:  CROW Innovations (https://crowinnovations.com)
+License: GNU General Public License v3.0 (GPL-3.0)
+GitHub:  https://github.com/CROWInnovations/SecurePC
+
+Invoked by Polkit (pkexec) for strictly allowlisted administrative mutations
+from the offline forensic console or GTK3 system tray. Performs strict input
+validation with zero shell interpolation.
+"""
+
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+CONF_DIR = "/etc/securepc"
+VAR_LIB_DIR = "/var/lib/securepc"
+VAR_LOG_DIR = "/var/log/securepc"
+SOCK_PATH = "/run/securepc/control.sock"
+ENABLE_FW = os.path.join(SCRIPT_DIR, "enable-securepc-firewall.sh")
+
+
+def _out(ok: bool, message: str = "", **extra) -> int:
+    payload = {"ok": ok, "message": message}
+    if not ok:
+        payload["error"] = message
+    payload.update(extra)
+    print(json.dumps(payload))
+    return 0 if ok else 1
+
+
+def _ipc_root_call(op: str, params: dict | None = None) -> dict:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(15.0)
+    try:
+        s.connect(SOCK_PATH)
+        s.sendall((json.dumps({"op": op, "params": params or {}}) + "\n").encode("utf-8"))
+        chunks = []
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            chunks.append(b)
+            if b"\n" in b:
+                break
+        raw = b"".join(chunks).split(b"\n", 1)[0]
+        return json.loads(raw.decode("utf-8", errors="replace")) if raw else {"ok": False, "error": "Empty IPC reply"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _append_unique_line(path: str, line: str) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    existing = set()
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            existing = {ln.strip() for ln in f}
+    if line not in existing:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def _reload_fw() -> None:
+    subprocess.run([ENABLE_FW, "--quiet"], check=True, timeout=60)
+
+
+PROTECTED_DAEMON_PREFIXES = (
+    "systemd",
+    "dbus",
+    "polkitd",
+    "networkmanager",
+    "wpa_supplicant",
+    "udevd",
+    "sshd",
+    "lightdm",
+    "gdm",
+    "sddm",
+    "xorg",
+    "xwayland",
+    "init",
+    "securepc",
+)
+
+
+def _validate_safe_allow_net(net: ipaddress.IPv4Network | ipaddress.IPv6Network) -> tuple[bool, str]:
+    """AUD-08: Reject overly broad allowlist CIDRs that would neutralize the firewall."""
+    min_pfx = 48 if net.version == 6 else 16
+    if net.is_unspecified or net.prefixlen < min_pfx:
+        return False, f"Refusing overly broad allowlist CIDR {net} (minimum prefix: /{min_pfx} for IPv{net.version})."
+    return True, ""
+
+
+def _protect_pid(pid: int) -> bool:
+    """AUD-09: Refuse to freeze or kill init, kernel threads, critical system daemons, or SecurePC."""
+    if pid <= 2 or pid == os.getpid():
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read(1024)
+        # Kernel threads have an empty cmdline
+        if not raw or not raw.strip(b"\x00"):
+            return False
+        cmd = raw.decode("utf-8", errors="replace")
+        argv0 = os.path.basename(cmd.split("\x00")[0]).lower()
+        cmd_l = cmd.lower()
+        if any(argv0.startswith(p) for p in PROTECTED_DAEMON_PREFIXES):
+            return False
+        if "securepc-monitor.py" in cmd_l or "securepc-console.py" in cmd_l or "securepc-tray.py" in cmd_l:
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        return _out(False, "Root privileges required (invoke via pkexec or sudo).")
+    if len(sys.argv) < 2:
+        return _out(False, "Missing action.")
+
+    action = sys.argv[1].strip()
+    args = sys.argv[2:]
+
+    if action == "ack":
+        for fn in ("unread-alerts.log", "unread-non-us.log"):
+            p = os.path.join(VAR_LOG_DIR, fn)
+            if os.path.isfile(p):
+                with open(p, "w", encoding="utf-8"):
+                    pass
+        return _out(True, "Cleared unread alert and Non-US flag queues.")
+
+    if action == "reload":
+        _reload_fw()
+        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        return _out(True, "Reloaded SecurePC firewall and monitor policy.")
+
+    if action == "block":
+        if not args:
+            return _out(False, "Missing IP/CIDR or domain.")
+        target = args[0].strip()
+        try:
+            net = ipaddress.ip_network(target, strict=False)
+            _append_unique_line(os.path.join(CONF_DIR, "blocklist-ips.txt"), str(net))
+            _reload_fw()
+            return _out(True, f"Blocked IP/CIDR {net} in kernel firewall.")
+        except ValueError:
+            dom = target.lower().lstrip("*.")
+            if "." not in dom or not re.match(r"^[a-z0-9.-]{2,253}$", dom):
+                return _out(False, f"Invalid IP/CIDR or domain: {target}")
+            _append_unique_line(os.path.join(CONF_DIR, "blocklist-domains.txt"), dom)
+            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            return _out(True, f"Blocked domain {dom} via NFQUEUE DPI.")
+
+    if action == "allow":
+        if not args:
+            return _out(False, "Missing IP/CIDR.")
+        try:
+            net = ipaddress.ip_network(args[0].strip(), strict=False)
+        except ValueError:
+            return _out(False, f"Invalid IP/CIDR: {args[0]}")
+        ok_net, net_err = _validate_safe_allow_net(net)
+        if not ok_net:
+            return _out(False, net_err)
+        _append_unique_line(os.path.join(CONF_DIR, "allowlist-ips.txt"), str(net))
+        _reload_fw()
+        return _out(True, f"Allowed IP/CIDR {net} permanently.")
+
+    if action == "allow-temp":
+        if not args:
+            return _out(False, "Missing IP/CIDR.")
+        try:
+            net = ipaddress.ip_network(args[0].strip(), strict=False)
+        except ValueError:
+            return _out(False, f"Invalid IP/CIDR: {args[0]}")
+        ok_net, net_err = _validate_safe_allow_net(net)
+        if not ok_net:
+            return _out(False, net_err)
+        mins = 15
+        if len(args) >= 2 and args[1].isdigit():
+            mins = max(1, min(int(args[1]), 1440))
+        set_name = "temp_allow_v6" if net.version == 6 else "temp_allow_v4"
+        res = subprocess.run(
+            ["nft", "add", "element", "inet", "securepc", set_name, "{", f"{net}", "timeout", f"{mins}m", "}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode != 0:
+            return _out(False, f"nftables temp allow failed: {(res.stderr or res.stdout).strip()}")
+        _ipc_root_call("record_temp_rule", {"rule_type": "allow-temp", "target": str(net), "minutes": mins, "reason": "Operator temporary allowlist"})
+        return _out(True, f"Temporarily allowed {net} for {mins} minute(s) (kernel auto-expiry).")
+
+    if action in ("freeze-pid", "resume-pid", "kill-pid"):
+        if not args or not args[0].isdigit():
+            return _out(False, "Invalid PID.")
+        pid = int(args[0])
+        if not _protect_pid(pid):
+            return _out(False, f"Refusing to signal protected or invalid PID {pid}.")
+        sig = signal.SIGSTOP if action == "freeze-pid" else (signal.SIGCONT if action == "resume-pid" else signal.SIGKILL)
+        try:
+            os.kill(pid, sig)
+            return _out(True, f"Sent {sig.name} to PID {pid}.")
+        except ProcessLookupError:
+            return _out(False, f"PID {pid} no longer exists.")
+        except Exception as exc:
+            return _out(False, str(exc))
+
+    if action == "set-extra-countries":
+        raw_csv = args[0] if args else ""
+        ccs = sorted({t.strip().upper() for t in re.split(r"[\s,]+", raw_csv) if re.match(r"^[A-Za-z]{2}$", t.strip())})
+        new_val = ",".join(ccs)
+        conf_path = os.path.join(CONF_DIR, "securepc.conf")
+        lines = []
+        replaced = False
+        if os.path.isfile(conf_path):
+            with open(conf_path, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if re.match(r"^\s*EXTRA_BLOCKED_COUNTRIES=", ln):
+                        lines.append(f'EXTRA_BLOCKED_COUNTRIES="{new_val}"\n')
+                        replaced = True
+                    else:
+                        lines.append(ln)
+        if not replaced:
+            lines.append(f'\nEXTRA_BLOCKED_COUNTRIES="{new_val}"\n')
+        with open(conf_path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        _reload_fw()
+        return _out(True, f"Updated EXTRA_BLOCKED_COUNTRIES='{new_val or '(none)'}' and reloaded kernel firewall.")
+
+    if action == "set-vt-key":
+        from securepc_pqc_crypto import SecurePCPQCVault
+        vault = SecurePCPQCVault(keys_dir=os.path.join(VAR_LIB_DIR, "keys"))
+        vault.ensure_initialized()
+        vault.store_vt_api_key(args[0] if args else "")
+        return _out(True, "Saved VirusTotal API key inside Hybrid ML-KEM-1024 + X25519 PQC vault." if (args and args[0].strip()) else "Cleared VirusTotal API key.")
+
+    if action == "db-rekey":
+        res = _ipc_root_call("db_rekey")
+        if res.get("ok"):
+            return _out(True, "Rotated 256-bit SQLCipher DB key & re-wrapped with fresh Hybrid ML-KEM-1024 + X448 envelope.")
+        return _out(False, res.get("error", "DB rekey failed"))
+
+    if action == "harden-apply":
+        if not args:
+            return _out(False, "Missing check IDs (e.g. TIER_A_BUNDLE or KRN-01,KRN-02).")
+        raw_ids = [x.strip().upper() for x in re.split(r"[\s,]+", args[0]) if x.strip()]
+        valid_ids = [x for x in raw_ids if re.match(r"^[A-Z0-9_-]{3,24}$", x)]
+        if not valid_ids:
+            return _out(False, "Invalid remediation check ID format.")
+        prof = args[1].strip().lower() if len(args) > 1 else "auto"
+        if prof not in ("auto", "workstation", "server", "strict"):
+            return _out(False, f"Invalid profile: {prof}")
+        from securepc_remediate import HardeningRemediationManager
+        mgr = HardeningRemediationManager()
+        d = mgr.apply_remediations(valid_ids, profile=prof)
+        # Refresh running monitor daemon's System Twin cache immediately (best-effort)
+        _ipc_root_call("hardening_scan", {"refresh": True, "profile": prof})
+        if d.get("ok"):
+            cnt = len(d.get("applied_sysctls", {})) + len(d.get("special_results", []))
+            return _out(True, f"Committed {d.get('tx_id', '')}: applied {cnt} hardening remediation(s) with Dual-PQC rollback snapshot.", data=d)
+        return _out(False, d.get("error", "Hardening apply failed"), data=d)
+
+    if action == "harden-rollback":
+        target = (args[0].strip() if args else "last") or "last"
+        if not re.match(r"^(last|all|tx-[A-Za-z0-9-]+)$", target):
+            return _out(False, f"Invalid rollback target: {target}")
+        from securepc_remediate import HardeningRemediationManager
+        mgr = HardeningRemediationManager()
+        d = mgr.rollback_transaction(target)
+        _ipc_root_call("hardening_scan", {"refresh": True})
+        if d.get("ok"):
+            return _out(True, f"Rolled back {len(d.get('rolled_back_transactions', []))} transaction(s): {', '.join(d.get('restored_keys', [])) or 'done'}.", data=d)
+        return _out(False, d.get("error", "Hardening rollback failed"), data=d)
+
+    if action == "harden-heal":
+        from securepc_remediate import HardeningRemediationManager
+        mgr = HardeningRemediationManager()
+        d = mgr.run_self_heal(check_firewall=True)
+        _ipc_root_call("hardening_scan", {"refresh": True})
+        return _out(bool(d.get("ok")), f"Self-healing verified {len(d.get('checks_verified', []))} subsystem(s) and repaired {d.get('healed_count', 0)} item(s).", data=d)
+
+    if action == "harden-baseline":
+        from securepc_hardening import run_hardening_audit
+        from securepc_remediate import HardeningRemediationManager
+        mgr = HardeningRemediationManager()
+        rep = run_hardening_audit(profile="auto", pqc_status=mgr.vault.get_status())
+        d = mgr.update_twin_baseline(rep)
+        _ipc_root_call("hardening_scan", {"refresh": True})
+        return _out(True, f"Accepted current System Twin posture as Dual-PQC signed baseline ({d.get('pqc_tier', 'CNSA-2.0')}).", data=d)
+
+    if action in ("update", "update-force"):
+        updater = os.path.join(SCRIPT_DIR, "securepc-update.py")
+        if not os.path.isfile(updater):
+            return _out(False, f"Updater script not found: {updater}")
+        cmd = [sys.executable, "-I", updater]
+        if action == "update-force":
+            cmd.append("--force")
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        out_txt = (res.stdout or "").strip()
+        err_txt = (res.stderr or "").strip()
+        if res.returncode == 0:
+            summary = out_txt.splitlines()[-1] if out_txt else "SecurePC updated successfully from GitHub."
+            return _out(True, summary, log=out_txt[-2000:])
+        return _out(False, err_txt or out_txt or f"Updater exited with code {res.returncode}")
+
+    return _out(False, f"Unknown action: {action}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

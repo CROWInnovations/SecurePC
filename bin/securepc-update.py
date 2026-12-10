@@ -29,7 +29,9 @@ REPO_NAME = "SecurePC"
 BRANCH = "main"
 
 RAW_VERSION_URL = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/{BRANCH}/VERSION"
-TAGS_API_URL = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/tags?per_page=10"
+TAGS_API_URL = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/tags?per_page=25"
+RELEASES_API_URL = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest"
+REPO_WEB_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}"
 TARBALL_URL = f"https://codeload.github.com/{REPO_OWNER}/{REPO_NAME}/tar.gz/refs/heads/{BRANCH}"
 
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -76,33 +78,76 @@ def https_get_bytes(url: str, timeout: float = 15.0, max_bytes: int = MAX_ARCHIV
         return data
 
 
-def fetch_github_version() -> str:
+def fetch_github_version() -> tuple[str, str, str]:
+    """Return (best_version_str, source_label, release_url) using strict SemVer comparison."""
+    candidates: list[tuple[tuple[int, int, int], str, str, str]] = []
+    primary_err = None
+
+    # 1. Check canonical VERSION file on main branch
     try:
-        raw = https_get_bytes(RAW_VERSION_URL, timeout=12.0, max_bytes=4096).decode("utf-8", errors="strict").strip()
+        raw = https_get_bytes(RAW_VERSION_URL, timeout=10.0, max_bytes=4096).decode("utf-8", errors="strict").strip()
         v = raw.splitlines()[0].strip().lstrip("v")
-        parse_semver(v)
-        return v
-    except Exception as primary_err:
-        try:
-            tags_raw = https_get_bytes(TAGS_API_URL, timeout=12.0, max_bytes=262144).decode("utf-8", errors="strict")
-            tags = json.loads(tags_raw)
-            best_tuple = None
-            best_str = None
-            if isinstance(tags, list):
-                for item in tags:
-                    name = str((item or {}).get("name") or "").strip()
-                    try:
-                        tup = parse_semver(name)
-                        if best_tuple is None or tup > best_tuple:
-                            best_tuple = tup
-                            best_str = f"{tup[0]}.{tup[1]}.{tup[2]}"
-                    except ValueError:
-                        continue
-            if best_str:
-                return best_str
-        except Exception:
-            pass
-        raise RuntimeError(f"Unable to query version from GitHub ({REPO_OWNER}/{REPO_NAME}): {primary_err}") from primary_err
+        tup = parse_semver(v)
+        candidates.append((tup, f"{tup[0]}.{tup[1]}.{tup[2]}", "github:main/VERSION", REPO_WEB_URL))
+    except Exception as exc:
+        primary_err = exc
+
+    # 2. Check GitHub Tags API for highest SemVer release tag
+    try:
+        tags_raw = https_get_bytes(TAGS_API_URL, timeout=10.0, max_bytes=262144).decode("utf-8", errors="strict")
+        tags = json.loads(tags_raw)
+        if isinstance(tags, list):
+            for item in tags:
+                name = str((item or {}).get("name") or "").strip()
+                try:
+                    tup = parse_semver(name)
+                    v_norm = f"{tup[0]}.{tup[1]}.{tup[2]}"
+                    candidates.append((tup, v_norm, f"github:tag/{name}", f"{REPO_WEB_URL}/releases/tag/{name}"))
+                except ValueError:
+                    continue
+    except Exception as exc:
+        if primary_err is None:
+            primary_err = exc
+
+    if not candidates:
+        raise RuntimeError(f"Unable to query version from GitHub ({REPO_OWNER}/{REPO_NAME}): {primary_err}")
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    _, best_ver, best_src, best_url = candidates[0]
+    return best_ver, best_src, best_url
+
+
+def check_for_updates() -> dict:
+    """Compare installed SemVer against GitHub SemVer and return structured metadata."""
+    import datetime
+
+    local_ver = read_local_version()
+    local_tup = parse_semver(local_ver)
+    remote_ver, source, release_url = fetch_github_version()
+    remote_tup = parse_semver(remote_ver)
+
+    if remote_tup > local_tup:
+        relation = "update_available"
+        update_available = True
+    elif remote_tup == local_tup:
+        relation = "up_to_date"
+        update_available = False
+    else:
+        relation = "ahead_of_github"
+        update_available = False
+
+    return {
+        "ok": True,
+        "repo": f"{REPO_OWNER}/{REPO_NAME}",
+        "repo_url": REPO_WEB_URL,
+        "release_url": release_url,
+        "source": source,
+        "local_version": local_ver,
+        "remote_version": remote_ver,
+        "update_available": update_available,
+        "relation": relation,
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
 
 
 def safe_extract_tarball(tar_path: str, dest_dir: str) -> str:
@@ -145,24 +190,40 @@ def main() -> int:
         action="store_true",
         help="Download and reinstall from GitHub even if the installed version matches",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON status when used with --check",
+    )
     args = parser.parse_args()
 
-    local_ver = read_local_version()
-    print(f"Checking official GitHub repository ({REPO_OWNER}/{REPO_NAME})...")
     try:
-        remote_ver = fetch_github_version()
+        info = check_for_updates()
     except Exception as exc:
-        print(f"[!] Update check failed: {exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "local_version": read_local_version(), "error": str(exc)}))
+        else:
+            print(f"[!] Update check failed: {exc}", file=sys.stderr)
         return 1
 
+    local_ver = info["local_version"]
+    remote_ver = info["remote_version"]
     local_tup = parse_semver(local_ver)
     remote_tup = parse_semver(remote_ver)
 
+    if args.json and args.check:
+        print(json.dumps(info))
+        return 0
+
+    print(f"Checking official GitHub repository ({REPO_OWNER}/{REPO_NAME})...")
     print(f"  - Installed version: v{local_ver}")
-    print(f"  - GitHub version:    v{remote_ver}")
+    print(f"  - GitHub version:    v{remote_ver} ({info['source']})")
 
     if remote_tup <= local_tup and not args.force:
-        print(f"SecurePC is already up to date (v{local_ver}).")
+        if remote_tup < local_tup:
+            print(f"Local SecurePC (v{local_ver}) is newer than GitHub (v{remote_ver}).")
+        else:
+            print(f"SecurePC is already up to date (v{local_ver}).")
         return 0
 
     if args.check:

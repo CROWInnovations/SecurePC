@@ -40,6 +40,19 @@ from securepc_geo_cert import (
     print_securepc_intro_banner,
 )
 
+try:
+    from securepc_pqc_crypto import SecurePCPQCVault
+    from securepc_db import SecurePCForensicDB
+    from securepc_forensics import compute_file_sha256
+    from securepc_ipc import SecurePCIPCServer
+    HAS_V2_FORENSICS = True
+except Exception:
+    SecurePCPQCVault = None
+    SecurePCForensicDB = None
+    compute_file_sha256 = None
+    SecurePCIPCServer = None
+    HAS_V2_FORENSICS = False
+
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
 CONF_DIR = "/etc/securepc" if os.path.isdir("/etc/securepc") else os.path.join(BASE_DIR, "etc")
 VAR_LIB_DIR = "/var/lib/securepc"
@@ -137,6 +150,11 @@ custom_allowed_nets: list = []
 # Worldwide GeoIP + OpenSSL Certificate Inspector singletons
 geo_db = GeoIPDatabase(lists_dir=LISTS_DIR)
 cert_inspector = OpenSSLCertInspector(persist_cache=True)
+
+# SecurePC v2.0 PQC Vault, Encrypted SQLCipher Forensic DB & Unix IPC Hub
+pqc_vault = None
+forensic_db = None
+ipc_server = None
 
 # Async enrichment queue so capture & NFQUEUE threads never stall on OpenSSL handshakes
 enrichment_queue: "queue.Queue[dict]" = queue.Queue(maxsize=5000)
@@ -418,9 +436,66 @@ def is_public_internet_ip(ip_str: str) -> bool:
         return False
 
 
+_local_bcast_cache_ts = 0.0
+_local_bcast_addrs = set()
+
+
+def _get_local_broadcast_addrs() -> set:
+    """Return cached set of IPv4 directed broadcast addresses configured on local interfaces."""
+    global _local_bcast_cache_ts, _local_bcast_addrs
+    now = time.time()
+    if now - _local_bcast_cache_ts < 60.0 and _local_bcast_addrs is not None:
+        return _local_bcast_addrs
+    found = set()
+    try:
+        res = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True, timeout=2)
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            for i, tok in enumerate(parts):
+                if tok == "brd" and i + 1 < len(parts):
+                    found.add(parts[i + 1])
+                elif tok == "inet" and i + 1 < len(parts) and "/" in parts[i + 1]:
+                    try:
+                        iface = ipaddress.IPv4Interface(parts[i + 1])
+                        if iface.network.prefixlen < 31:
+                            found.add(str(iface.network.broadcast_address))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    _local_bcast_addrs = found
+    _local_bcast_cache_ts = now
+    return found
+
+
+def is_broadcast_or_multicast(ip_str: str, mac_str: str = "") -> bool:
+    """Return True if packet destination is L2/L3 broadcast (limited or directed subnet) or multicast."""
+    if mac_str:
+        m_low = mac_str.lower()
+        if m_low.startswith("ff:ff:ff:ff:ff:ff:") or m_low.startswith("01:00:5e:") or m_low.startswith("33:33:"):
+            return True
+    if not ip_str:
+        return False
+    if ip_str == "255.255.255.255":
+        return True
+    if ip_str in _get_local_broadcast_addrs():
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_multicast:
+            return True
+        if ip_obj.version == 4 and ip_obj.is_private and ip_str.endswith(".255"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def is_private_lan_ip(ip_str: str) -> bool:
-    """Return True for non-loopback, non-multicast RFC1918 / Link-Local / ULA Private LAN addresses."""
+    """Return True for non-loopback, non-broadcast, non-multicast RFC1918 / Link-Local / ULA Private LAN addresses."""
     if not ip_str or ip_str in ("0.0.0.0", "255.255.255.255", "::1", "::", "*"):
+        return False
+    if is_broadcast_or_multicast(ip_str):
         return False
     try:
         ip_obj = ipaddress.ip_address(ip_str)
@@ -996,7 +1071,11 @@ def process_enriched_event(ev: dict):
     cmd_hint = extract_domain_from_cmdline(cmdline_for_hint)
     sni_or_dns_hint = wire_hint or cmd_hint
 
-    fallback_dom = resolve_fallback_ptr_or_cidr(dst_ip, cmdline=cmdline_for_hint, category=category)
+    is_inbound_block = status == "BLOCKED" and category in ("INBOUND", "UNSOLICITED-IN")
+    is_inbound_event = status == "INBOUND" or is_inbound_block
+    eval_target_ip = src_ip if is_inbound_event else dst_ip
+
+    fallback_dom = resolve_fallback_ptr_or_cidr(eval_target_ip, cmdline=cmdline_for_hint, category=category)
 
     with policy_lock:
         openssl_enabled = daemon_cfg["ENABLE_OPENSSL_PROBES"]
@@ -1004,13 +1083,13 @@ def process_enriched_event(ev: dict):
     eval_res = evaluate_traffic_destination(
         geo_db=geo_db,
         cert_inspector=cert_inspector,
-        dst_ip=dst_ip,
+        dst_ip=eval_target_ip,
         dst_port=dst_port,
         proto=proto,
         fallback_domain=fallback_dom,
         sni_or_dns_hint=sni_or_dns_hint,
         category=category,
-        allow_live_openssl=(status != "BLOCKED" and openssl_enabled),
+        allow_live_openssl=(status != "BLOCKED" and not is_inbound_event and openssl_enabled),
     )
 
     domain = eval_res["best_domain"]
@@ -1097,7 +1176,54 @@ def process_enriched_event(ev: dict):
     }
     write_audit_log(CONN_JSONL_VAR, json.dumps(conn_json))
 
-    if is_public_internet_ip(dst_ip) or status == "BLOCKED":
+    # Persist to PQC-encrypted SQLCipher forensic DB and publish to live IPC subscribers
+    try:
+        ev_scope = "PUBLIC" if is_public_internet_ip(eval_target_ip) else (
+            "LOOPBACK" if (dst_ip.startswith("127.") or src_ip.startswith("127.") or dst_ip == "::1" or src_ip == "::1") else "LAN"
+        )
+        ev_dir = "INBOUND" if is_inbound_event else "OUTBOUND"
+        ev_verdict = "BLOCKED" if status == "BLOCKED" else ("FLAGGED" if eval_res["is_non_us"] else "ALLOWED")
+        ev_sw = os.path.basename(exe) if exe and exe not in ("unknown", "") and not exe.startswith("UID:") else comm
+        ev_sha = compute_file_sha256(exe) if (compute_file_sha256 and exe and exe.startswith("/")) else ""
+        ev_container = service.split("docker:", 1)[1] if service.startswith("docker:") else ""
+        db_record = {
+            "ts_epoch": time.time(),
+            "ts_iso": ts,
+            "direction": ev_dir,
+            "scope": ev_scope,
+            "verdict": ev_verdict,
+            "category": category,
+            "country_cc": eff_cc if (ev_scope == "PUBLIC" or eval_res["is_non_us"]) else "LAN",
+            "country_label": country_label,
+            "proto": proto,
+            "src_ip": src_ip,
+            "src_port": int(src_port) if src_port.isdigit() else 0,
+            "dst_ip": dst_ip,
+            "dst_port": int(dst_port) if dst_port.isdigit() else 0,
+            "iface": ev.get("iface", ""),
+            "domain": domain,
+            "cert_summary": eval_res["cert_summary"],
+            "pid": pid,
+            "ppid": ppid,
+            "uid": proc_info.get("uid", -1),
+            "user": user,
+            "service": service,
+            "software": ev_sw,
+            "binary": exe,
+            "sha256": ev_sha,
+            "container_name": ev_container,
+            "cmdline": cmdline,
+            "note": note,
+        }
+        if ev_scope != "LOOPBACK" or ev_verdict == "BLOCKED":
+            if forensic_db is not None:
+                db_record["id"] = forensic_db.insert_event(db_record)
+            if ipc_server is not None:
+                ipc_server.publish_event(db_record)
+    except Exception:
+        pass
+
+    if is_public_internet_ip(dst_ip) or (status == "BLOCKED" and not is_inbound_block):
         software = os.path.basename(exe) if exe and exe not in ("unknown", "") and not exe.startswith("UID:") else comm
         dedup_key = (display_status, proto, dst_ip, dst_port, service, software)
         now = time.time()
@@ -1170,10 +1296,11 @@ def process_enriched_event(ev: dict):
         and not src_ip.startswith("127.")
         and dst_ip != "::1"
         and src_ip != "::1"
+        and not is_broadcast_or_multicast(dst_ip)
         and (is_private_lan_ip(dst_ip) or is_private_lan_ip(src_ip))
     ):
         software = os.path.basename(exe) if exe and exe not in ("unknown", "") and not exe.startswith("UID:") else comm
-        direction = "INBOUND" if status == "INBOUND" else "OUTBOUND"
+        direction = "INBOUND" if is_inbound_event else "OUTBOUND"
         peer_ip = src_ip if direction == "INBOUND" else dst_ip
         lan_dedup = (direction, proto, src_ip, dst_ip, dst_port if direction == "INBOUND" else dst_port, service, software)
         now_l = time.time()
@@ -1479,11 +1606,76 @@ def _nlmsg_pack(mtype: int, flags: int, qnum: int, attrs: bytes, seq: int = 0) -
     return hdr + body
 
 
+# AUD-01 & AUD-07: Bounded NFQUEUE post-verdict worker queue, IP cooldown, and TCP prefix reassembly buffer
+nfq_action_queue: "queue.Queue[dict]" = queue.Queue(maxsize=1024)
+nfq_block_cooldown = BoundedDict(maxsize=2048)   # (action, dst_ip) -> ts
+nfq_tcp_prefix_buf = BoundedDict(maxsize=2048)   # (src_ip, sport, dst_ip, dport) -> (bytes, ts)
+
+
+def _nfq_post_verdict_worker():
+    """Handles slow /proc correlation, socket killing, nft dynamic block & logging off the NFQUEUE hot path."""
+    while running:
+        try:
+            job = nfq_action_queue.get(timeout=1.0)
+        except queue.Empty:
+            continue
+        try:
+            kind = job.get("kind", "")
+            dst_ip = job["dst_ip"]
+            now = time.time()
+            if kind == "PUBLIC-SSH":
+                ck = ("kill", dst_ip)
+                if now - float(nfq_block_cooldown.get(ck) or 0.0) >= 15.0:
+                    nfq_block_cooldown[ck] = now
+                    kill_socket_dst(dst_ip)
+            elif kind == "DOMAIN-BLOCK" and job.get("dyn_block"):
+                ck = ("dyn", dst_ip)
+                if now - float(nfq_block_cooldown.get(ck) or 0.0) >= 30.0:
+                    nfq_block_cooldown[ck] = now
+                    add_dynamic_block_ip(dst_ip, 3600)
+
+            pinfo = find_correlating_process(
+                job["proto_str"],
+                job["src_ip"],
+                str(job["sport"]),
+                dst_ip,
+                str(job["dport"]),
+                job["uid_s"],
+            )
+            dom = job.get("domain") or get_wire_hostname_hint(dst_ip, str(job["dport"]), str(job["sport"]))
+            enqueue_connection(
+                ts=job["ts"],
+                status="BLOCKED",
+                proto=job["proto_str"],
+                src_ip=job["src_ip"],
+                src_port=str(job["sport"]),
+                dst_ip=dst_ip,
+                dst_port=str(job["dport"]),
+                proc_info=pinfo,
+                note=job["note"],
+                category=job["category"],
+                is_kernel_block=True,
+                explicit_domain=dom,
+                iface=job["iface"],
+            )
+        except Exception:
+            pass
+        finally:
+            try:
+                nfq_action_queue.task_done()
+            except Exception:
+                pass
+
+
 def nfqueue_dpi_worker():
     """
     Synchronously inspects outbound DNS queries (53/5353) and initial HTTP/TLS
-    ClientHello packets via Linux NFQUEUE (`bypass` + `FAIL_OPEN` fail-safe).
-    Blocks forbidden domains BEFORE a single packet leaves the network interface.
+    ClientHello / SSH packets via Linux NFQUEUE (`bypass` + `FAIL_OPEN` fail-safe).
+    AUD-01/04/07 Hardened:
+      - Issues kernel NF_ACCEPT/NF_DROP verdict IMMEDIATELY before slow /proc lookups.
+      - Offloads dynamic blocks, socket kills & logging to a bounded 2-worker pool.
+      - Restricts is_active_probe() exemption strictly to uid == 0.
+      - Performs 2 KiB per-flow TCP prefix reassembly to defeat segmented SNI/SSH bypasses.
     """
     with policy_lock:
         if not daemon_cfg["ENABLE_NFQUEUE_DPI"]:
@@ -1492,6 +1684,9 @@ def nfqueue_dpi_worker():
 
     if not hasattr(socket, "AF_NETLINK"):
         return
+
+    for _ in range(2):
+        threading.Thread(target=_nfq_post_verdict_worker, daemon=True, name="spc-nfq-post").start()
 
     try:
         nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
@@ -1566,53 +1761,59 @@ def nfqueue_dpi_worker():
                     pos += (alen + 3) & ~3
 
                 verdict = NF_ACCEPT
+                post_job: Optional[dict] = None
                 if payload:
                     proto_num, src_ip, dst_ip, sport, dport, l4_data = unpack_ip_l4(payload)
-                    if l4_data and not cert_inspector.is_active_probe(dst_ip, dport):
+                    # AUD-04: Only exempt SecurePC's own root (uid=0) OpenSSL probe sockets
+                    is_own_probe = (uid_val == 0) and cert_inspector.is_active_probe(dst_ip, dport)
+                    if l4_data and not is_own_probe:
                         inspected_host = ""
                         proto_str = "UDP" if proto_num == 17 else "TCP"
+                        now = time.time()
 
                         if dport in (53, 5353):
                             inspected_host = parse_dns_packet(
                                 l4_data, src_ip, dst_ip, sport, dport, is_tcp=(proto_num == 6)
                             )
                         elif proto_num == 6:
+                            # AUD-07: Lightweight 2 KiB per-flow TCP prefix reassembly defeats split SSH/SNI packets
+                            fkey = (src_ip, sport, dst_ip, dport)
+                            prev_rec = nfq_tcp_prefix_buf.get(fkey)
+                            if prev_rec and (now - prev_rec[1]) < 5.0:
+                                combined = (prev_rec[0] + l4_data)[:2048]
+                            else:
+                                combined = l4_data[:2048]
+                            if len(combined) < 2048:
+                                nfq_tcp_prefix_buf[fkey] = (combined, now)
+
                             with policy_lock:
                                 block_pub_ssh = daemon_cfg.get("BLOCK_PUBLIC_SSH", True)
                             if (
                                 block_pub_ssh
-                                and l4_data.startswith(b"SSH-")
+                                and (combined.startswith(b"SSH-") or l4_data.startswith(b"SSH-"))
                                 and is_public_internet_ip(dst_ip)
                                 and not is_custom_allowed_ip(dst_ip)
                             ):
                                 verdict = NF_DROP
-                                threading.Thread(target=kill_socket_dst, args=(dst_ip,), daemon=True).start()
-                                uid_s = str(uid_val) if uid_val >= 0 else ""
-                                pinfo = find_correlating_process(
-                                    proto_str, src_ip, str(sport), dst_ip, str(dport), uid_s
-                                )
-                                ssh_dom = get_wire_hostname_hint(dst_ip, str(dport), str(sport))
-                                enqueue_connection(
-                                    ts=get_timestamp(),
-                                    status="BLOCKED",
-                                    proto=proto_str,
-                                    src_ip=src_ip,
-                                    src_port=str(sport),
-                                    dst_ip=dst_ip,
-                                    dst_port=str(dport),
-                                    proc_info=pinfo,
-                                    note=f"Blocked outbound Public SSH protocol handshake on port {dport}",
-                                    category="PUBLIC-SSH",
-                                    is_kernel_block=True,
-                                    explicit_domain=ssh_dom,
-                                    iface=out_ifname,
-                                )
+                                post_job = {
+                                    "kind": "PUBLIC-SSH",
+                                    "ts": get_timestamp(),
+                                    "proto_str": proto_str,
+                                    "src_ip": src_ip,
+                                    "sport": sport,
+                                    "dst_ip": dst_ip,
+                                    "dport": dport,
+                                    "uid_s": str(uid_val) if uid_val >= 0 else "",
+                                    "note": f"Blocked outbound Public SSH protocol handshake on port {dport}",
+                                    "category": "PUBLIC-SSH",
+                                    "domain": "",
+                                    "iface": out_ifname,
+                                }
                             else:
-                                now = time.time()
-                                if l4_data[0] == 0x16:
-                                    inspected_host = parse_tls_client_hello_sni(l4_data)
-                                else:
-                                    mh = RE_HTTP_HOST.search(l4_data)
+                                if combined and combined[0] == 0x16:
+                                    inspected_host = parse_tls_client_hello_sni(combined)
+                                if not inspected_host:
+                                    mh = RE_HTTP_HOST.search(combined)
                                     if mh:
                                         cand = mh.group(1).decode("ascii", errors="ignore").lower().strip(".")
                                         if "." in cand:
@@ -1622,40 +1823,38 @@ def nfqueue_dpi_worker():
                                         live_sni_map[(dst_ip, str(dport))] = (inspected_host, now)
                                         live_sni_ip_map[dst_ip] = (inspected_host, now)
 
-                        if inspected_host:
+                        if verdict == NF_ACCEPT and inspected_host:
                             is_blk, blk_cat = check_domain_blocked(inspected_host)
                             if is_blk:
                                 verdict = NF_DROP
-                                if proto_num == 6 and dport not in (53, 5353):
-                                    threading.Thread(
-                                        target=add_dynamic_block_ip, args=(dst_ip, 3600), daemon=True
-                                    ).start()
-                                uid_s = str(uid_val) if uid_val >= 0 else ""
-                                pinfo = find_correlating_process(
-                                    proto_str, src_ip, str(sport), dst_ip, str(dport), uid_s
-                                )
-                                enqueue_connection(
-                                    ts=get_timestamp(),
-                                    status="BLOCKED",
-                                    proto=proto_str,
-                                    src_ip=src_ip,
-                                    src_port=str(sport),
-                                    dst_ip=dst_ip,
-                                    dst_port=str(dport),
-                                    proc_info=pinfo,
-                                    note=f"Blocked synchronously by SecurePC NFQUEUE DPI ({blk_cat}: {inspected_host})",
-                                    category=blk_cat,
-                                    is_kernel_block=True,
-                                    explicit_domain=inspected_host,
-                                    iface=out_ifname,
-                                )
+                                post_job = {
+                                    "kind": "DOMAIN-BLOCK",
+                                    "dyn_block": (proto_num == 6 and dport not in (53, 5353)),
+                                    "ts": get_timestamp(),
+                                    "proto_str": proto_str,
+                                    "src_ip": src_ip,
+                                    "sport": sport,
+                                    "dst_ip": dst_ip,
+                                    "dport": dport,
+                                    "uid_s": str(uid_val) if uid_val >= 0 else "",
+                                    "note": f"Blocked synchronously by SecurePC NFQUEUE DPI ({blk_cat}: {inspected_host})",
+                                    "category": blk_cat,
+                                    "domain": inspected_host,
+                                    "iface": out_ifname,
+                                }
 
+                # AUD-01: Always send kernel verdict FIRST before offloading attribution/logging
                 try:
-                    # NFQA_VERDICT_HDR = 2 (struct nfqnl_msg_verdict_hdr { __be32 verdict; __be32 id; })
                     vhdr = _nla_pack(2, struct.pack("!II", verdict, pkt_id))
                     nl.send(_nlmsg_pack(NFQNL_MSG_VERDICT, NLM_F_REQUEST, qnum, vhdr, seq=0))
                 except Exception:
                     pass
+
+                if post_job is not None:
+                    try:
+                        nfq_action_queue.put_nowait(post_job)
+                    except queue.Full:
+                        pass
 
             offset += (nl_len + 3) & ~3
 
@@ -2246,6 +2445,13 @@ def kernel_block_log_worker():
         uid_s = kvs.get("UID", "")
         out_if = kvs.get("OUT", "")
         in_if = kvs.get("IN", "")
+        mac_s = kvs.get("MAC", "")
+
+        # Never promote L2/L3 broadcast or multicast LAN chatter into threat alerts or LAN audit logs
+        if is_broadcast_or_multicast(dst_ip, mac_s) and (
+            kind == "IN" or (kind == "BLK" and category == "UNSOLICITED-IN")
+        ):
+            continue
 
         if kind == "OUT" and cert_inspector.is_active_probe(dst_ip, dpt):
             continue
@@ -2349,6 +2555,16 @@ def seed_initial_outbound_summary():
 def handle_shutdown(signum, frame):
     global running
     running = False
+    try:
+        if ipc_server is not None:
+            ipc_server.stop()
+    except Exception:
+        pass
+    try:
+        if forensic_db is not None:
+            forensic_db.close()
+    except Exception:
+        pass
     cleanup_tracepoints()
     cert_inspector.save_cache()
     sys.exit(0)
@@ -2377,6 +2593,47 @@ def main():
 
     load_daemon_policy_config()
     load_cidr_and_domain_seeds()
+
+    # Initialize PQC Cryptographic Vault, Encrypted SQLCipher DB & Unix IPC Hub
+    global pqc_vault, forensic_db, ipc_server
+    if HAS_V2_FORENSICS:
+        try:
+            pqc_vault = SecurePCPQCVault(keys_dir=os.path.join(VAR_LIB_DIR, "keys"))
+            pqc_vault.ensure_initialized()
+            forensic_db = SecurePCForensicDB(
+                db_path=os.path.join(LOG_DIR_VAR, "events.db"),
+                vault=pqc_vault,
+            )
+        except Exception as _db_exc:
+            sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
+            forensic_db = None
+        try:
+            ver_str = "2.2.0"
+            for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
+                if os.path.isfile(vf):
+                    ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str
+                    break
+            ipc_server = SecurePCIPCServer(
+                db=forensic_db,
+                vault=pqc_vault,
+                geo_db=geo_db,
+                cert_inspector=cert_inspector,
+                lists_dir=LISTS_DIR,
+                conf_dir=CONF_DIR,
+                unread_log_path=UNREAD_LOG_VAR,
+                unread_non_us_path=UNREAD_NON_US_VAR,
+                version=ver_str,
+                status_callback=lambda: {
+                    "backend": get_active_backend(),
+                    "nfqueue_dpi": daemon_cfg.get("ENABLE_NFQUEUE_DPI", True),
+                    "public_ssh_block": daemon_cfg.get("BLOCK_PUBLIC_SSH", True),
+                    "doh_dot_block": daemon_cfg.get("BLOCK_DOH_DOT", True),
+                },
+            )
+            ipc_server.start()
+        except Exception as _ipc_exc:
+            sys.stderr.write(f"[SecurePC] Warning: IPC server init failed ({_ipc_exc}); continuing without IPC.\n")
+            ipc_server = None
 
     filenames = [
         "connections.log",

@@ -55,7 +55,7 @@ VAR_LOG_DIR="${SECUREPC_VAR_LOG}"
 cmd="${1:-status}"
 
 case "${cmd}" in
-    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|block|update|--update|-u|self-update|upgrade|check-update|--check-update|update-lists|version|-v|--version|-V|-h|--help|help)
+    banner|login-banner|login-preview|cert|inspect-cert|openssl|reload|uninstall|lookup|identify|who|program|inspect|allow|allow-temp|block|console|dashboard|ui|tray|forensics|privesc|suid|db-verify|db-rekey|update|--update|-u|self-update|upgrade|check-update|--check-update|update-lists|version|-v|--version|-V|-h|--help|help)
         ;;
     *)
         if command -v print_securepc_banner >/dev/null 2>&1; then
@@ -77,8 +77,17 @@ case "${cmd}" in
     status)
         ACTIVE_BE="$(securepc_get_active_backend)"
         echo "=== [1] SecurePC Services & Active Firewall Engine ==="
-        echo "  - Version:            v${SECUREPC_VERSION:-1.3.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
-        echo "  - Inbound Policy:     $( [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ] && echo "DEFAULT-DROP (LAN TCP: ${INBOUND_LAN_TCP_PORTS:-none} | LAN UDP: ${INBOUND_LAN_UDP_PORTS:-none} | Public: ${INBOUND_PUBLIC_TCP_PORTS:-none})" || echo "open-lan/public (threat regions dropped)" )"
+        echo "  - Version:            v${SECUREPC_VERSION:-2.2.0}  |  Configured Backend: ${FIREWALL_BACKEND}  (Active: ${ACTIVE_BE})"
+        if [ "${DEFAULT_DROP_INBOUND:-1}" = "1" ]; then
+            if [ "${ALLOW_LAN_INBOUND:-1}" = "1" ]; then
+                _in_pol="DEFAULT-DROP (LAN: allow-unicast | Public TCP: ${INBOUND_PUBLIC_TCP_PORTS:-none} | Public UDP: ${INBOUND_PUBLIC_UDP_PORTS:-none})"
+            else
+                _in_pol="DEFAULT-DROP (LAN TCP: ${INBOUND_LAN_TCP_PORTS:-none} | LAN UDP: ${INBOUND_LAN_UDP_PORTS:-none} | Public: ${INBOUND_PUBLIC_TCP_PORTS:-none})"
+            fi
+        else
+            _in_pol="open-lan/public (threat regions dropped)"
+        fi
+        echo "  - Inbound Policy:     ${_in_pol}"
         echo "  - Outbound Action:    ${OUTBOUND_BLOCK_ACTION}  |  Public SSH Block: $( [ "${BLOCK_PUBLIC_SSH:-1}" = "1" ] && echo "ENABLED" || echo "disabled" )  |  DoH/DoT Anti-Bypass: $( [ "${BLOCK_DOH_DOT}" = "1" ] && echo "ENABLED" || echo "disabled" )"
         if command -v systemctl >/dev/null 2>&1; then
             echo "  - Firewall Unit:      $(systemctl is-active securepc-firewall.service 2>/dev/null || echo inactive) ($(systemctl is-enabled securepc-firewall.service 2>/dev/null || echo disabled))"
@@ -209,9 +218,54 @@ case "${cmd}" in
             fail_chk "Worldwide RIR GeoIP tables missing in ${SECUREPC_LISTS_DIR}"
         fi
 
+        # 9. PQC Cryptographic Vault & SQLCipher ML-DSA-87 Integrity Chain
+        if [ -f "${SECUREPC_BIN_DIR}/securepc_pqc_crypto.py" ] && [ -S "/run/securepc/control.sock" ]; then
+            _pqc_msg="$(/usr/bin/python3 -I -c '
+import json, socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(8.0)
+s.connect("/run/securepc/control.sock")
+s.sendall(b"{\"op\":\"db_verify\"}\n")
+raw = b""
+while b"\n" not in raw:
+    b = s.recv(65536)
+    if not b: break
+    raw += b
+s.close()
+r = json.loads(raw.split(b"\n", 1)[0])
+if r.get("ok") and r["data"].get("valid"):
+    d = r["data"]
+    print("OK|" + "|".join([
+        str(d.get("db_backend", "")),
+        str(d.get("kem_algorithm", "")),
+        str(d.get("sig_algorithm", "")),
+        str(d.get("events_verified", 0)) + " events/" + str(d.get("checkpoints_verified", 0)) + " checkpoints",
+    ]))
+else:
+    print("FAIL|" + str(r))
+' 2>/dev/null || echo "FAIL|IPC query failed")"
+            case "${_pqc_msg}" in
+                OK\|*)
+                    pass_chk "PQC Vault & SQLCipher Audit Chain VERIFIED (${_pqc_msg#OK|})"
+                    ;;
+                *)
+                    fail_chk "PQC Vault / Audit Chain verification failed (${_pqc_msg#FAIL|})"
+                    ;;
+            esac
+        else
+            fail_chk "IPC control socket /run/securepc/control.sock not active (restart securepc-monitor.service)"
+        fi
+
+        # 10. Polkit Admin Helper & Offline Web Console assets
+        if [ -x "${SECUREPC_BIN_DIR}/securepc-admin-helper" ] && [ -f "${SECUREPC_INSTALL_ROOT}/web/index.html" ]; then
+            pass_chk "Offline Forensic Web Console & Polkit privilege-separated admin helper installed"
+        else
+            fail_chk "Offline Web Console or Polkit admin helper missing (run 'sudo ./install.sh')"
+        fi
+
         echo "-------------------------------------------------------------"
         if [ "${FAILS}" -eq 0 ]; then
-            echo "Result: ALL 8 PRODUCTION CHECKS PASSED."
+            echo "Result: ALL 10 PRODUCTION CHECKS PASSED."
         else
             echo "Result: ${FAILS} check(s) reported issues."
             exit 1
@@ -223,7 +277,7 @@ case "${cmd}" in
             echo "Usage: sudo securepc allow <IP_OR_CIDR>" >&2
             exit 1
         fi
-        NORM_CIDR="$(/usr/bin/python3 -I -c 'import ipaddress,sys; print(ipaddress.ip_network(sys.argv[1].strip(), strict=False))' "$2")"
+        NORM_CIDR="$(/usr/bin/python3 -I -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1].strip(), strict=False); min_p=48 if n.version==6 else 16; assert not n.is_unspecified and n.prefixlen>=min_p, f"Refusing overly broad CIDR {n} (min /{min_p})"; print(n)' "$2")"
         run_root sh -c '
             mkdir -p "'"${SECUREPC_CONF_DIR}"'"
             touch "'"${SECUREPC_CONF_DIR}/allowlist-ips.txt"'"
@@ -356,6 +410,224 @@ case "${cmd}" in
         fi
         ;;
 
+    allow-temp)
+        if [ "$#" -lt 2 ]; then
+            echo "Usage: sudo securepc allow-temp <IP_OR_CIDR> [MINUTES=15]" >&2
+            exit 1
+        fi
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" allow-temp "$2" "${3:-15}" | /usr/bin/python3 -I "${_UI}" generic
+        ;;
+
+    console|dashboard|ui)
+        shift
+        exec /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-console.py" "$@"
+        ;;
+
+    tray)
+        shift
+        exec /usr/bin/python3 "${SECUREPC_BIN_DIR}/securepc-tray.py" "$@"
+        ;;
+
+    forensics)
+        if [ "$#" -lt 2 ]; then
+            echo "Usage: securepc forensics <PID>" >&2
+            exit 1
+        fi
+        /usr/bin/python3 -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(15.0)
+s.connect("/run/securepc/control.sock")
+s.sendall((json.dumps({"op":"forensics","params":{"pid":int(sys.argv[1])}})+"\n").encode())
+chunks = []
+while True:
+    b = s.recv(65536)
+    if not b: break
+    chunks.append(b)
+    if b"\n" in b: break
+s.close()
+print(json.dumps(json.loads(b"".join(chunks).split(b"\n",1)[0]), indent=2))
+' "$2"
+        ;;
+
+    privesc|suid)
+        /usr/bin/python3 -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(25.0)
+s.connect("/run/securepc/control.sock")
+s.sendall(b"{\"op\":\"privesc_scan\",\"params\":{\"refresh\":true}}\n")
+chunks = []
+while True:
+    b = s.recv(65536)
+    if not b: break
+    chunks.append(b)
+    if b"\n" in b: break
+s.close()
+r = json.loads(b"".join(chunks).split(b"\n", 1)[0])
+if not r.get("ok"):
+    print("Error:", r.get("error"), file=sys.stderr)
+    sys.exit(1)
+d = r["data"]
+c = d["counts"]
+print("SecurePC SUID / Capabilities / Userspace-Root / Sudoers Audit ({}s)".format(d["duration_s"]))
+print("  Critical: {} | High: {} | Medium: {} | Baseline Info: {} (Total: {})".format(c["critical"], c["high"], c["medium"], c["info"], c["total"]))
+print("  SUID/SGID: {} | Capabilities: {} | Userspace Root/Services: {} | Sudoers: {}".format(c["suid_sgid"], c["capabilities"], c["userspace_root"], c["sudoers"]))
+print("-" * 110)
+show_all = "--all" in sys.argv
+for f in d["findings"]:
+    if f["severity"] in ("critical", "high", "medium") or show_all:
+        print("  [{:8s}] {:18s} {:14s} {}".format(f["severity"].upper(), f["category"], f["bits"], f["path"]))
+        print("             -> {}".format(f["reason"]))
+' "$@"
+        ;;
+
+    harden|hardening|posture)
+        shift
+        SUB="${1:-scan}"
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        case "${SUB}" in
+            apply)
+                shift
+                IDS="${1:-TIER_A_BUNDLE}"
+                PROF="auto"
+                EXTRA_FLAG=""
+                for _a in "$@"; do
+                    case "${_a}" in
+                        --json) EXTRA_FLAG="--json" ;;
+                        workstation|server|strict) PROF="${_a}" ;;
+                    esac
+                done
+                OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" harden-apply "${IDS}" "${PROF}" || true)"
+                printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" apply ${EXTRA_FLAG}
+                ;;
+            rollback)
+                shift
+                TGT="${1:-last}"
+                [ "${TGT}" = "--last" ] && TGT="last"
+                [ "${TGT}" = "--all" ] && TGT="all"
+                EXTRA_FLAG=""
+                for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+                OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" harden-rollback "${TGT}" || true)"
+                printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" rollback ${EXTRA_FLAG}
+                ;;
+            heal|self-heal)
+                shift
+                EXTRA_FLAG=""
+                for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+                OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" harden-heal || true)"
+                printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" heal ${EXTRA_FLAG}
+                ;;
+            baseline)
+                shift
+                EXTRA_FLAG=""
+                for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+                OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" harden-baseline || true)"
+                printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" baseline ${EXTRA_FLAG}
+                ;;
+            scan|status|drift|twin|*)
+                /usr/bin/python3 -I -c '
+import json, os, socket, sys
+for _p in (sys.argv[1], sys.argv[2]):
+    if _p and _p not in sys.path:
+        sys.path.insert(0, _p)
+args = sys.argv[3:]
+as_json = "--json" in args
+show_all = "--all" in args
+prof = "auto"
+for i, a in enumerate(args):
+    if a == "--profile" and i + 1 < len(args):
+        prof = args[i + 1]
+    elif a in ("workstation", "server", "strict", "audit-only"):
+        prof = a
+data = None
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(25.0)
+    s.connect("/run/securepc/control.sock")
+    s.sendall((json.dumps({"op": "hardening_scan", "params": {"refresh": True, "profile": prof}}) + "\n").encode())
+    chunks = []
+    while True:
+        b = s.recv(65536)
+        if not b: break
+        chunks.append(b)
+        if b"\n" in b: break
+    s.close()
+    r = json.loads(b"".join(chunks).split(b"\n", 1)[0])
+    if r.get("ok"):
+        data = r["data"]
+except Exception:
+    data = None
+if data is None:
+    import securepc_hardening as sh
+    data = sh.run_hardening_audit(profile=prof)
+if as_json:
+    print(json.dumps(data, indent=2))
+    sys.exit(0)
+import securepc_cli_ui as ui
+ui.render_hardening_scan(data, show_all=show_all)
+' "${SECUREPC_BIN_DIR}" "${BASE_DIR}/bin" "$@"
+                ;;
+        esac
+        ;;
+
+    heal|self-heal)
+        shift
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        EXTRA_FLAG=""
+        for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" harden-heal || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" heal ${EXTRA_FLAG}
+        ;;
+
+    twin|self-awareness)
+        shift
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        _PLAT="${SECUREPC_BIN_DIR}/securepc_platform.py"
+        [ -f "${_PLAT}" ] || _PLAT="${BASE_DIR}/bin/securepc_platform.py"
+        EXTRA_FLAG=""
+        for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+        /usr/bin/python3 -I "${_PLAT}" | /usr/bin/python3 -I "${_UI}" twin ${EXTRA_FLAG}
+        ;;
+
+    db-verify)
+        shift
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        EXTRA_FLAG=""
+        for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+        /usr/bin/python3 -I -c '
+import json, socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(20.0)
+s.connect("/run/securepc/control.sock")
+s.sendall(b"{\"op\":\"db_verify\"}\n")
+chunks = []
+while True:
+    b = s.recv(65536)
+    if not b: break
+    chunks.append(b)
+    if b"\n" in b: break
+s.close()
+print(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", errors="replace"))
+' | /usr/bin/python3 -I "${_UI}" db_verify ${EXTRA_FLAG}
+        ;;
+
+    db-rekey)
+        shift
+        _UI="${SECUREPC_BIN_DIR}/securepc_cli_ui.py"
+        [ -f "${_UI}" ] || _UI="${BASE_DIR}/bin/securepc_cli_ui.py"
+        EXTRA_FLAG=""
+        for _a in "$@"; do [ "${_a}" = "--json" ] && EXTRA_FLAG="--json"; done
+        OUT_JSON="$(run_root /usr/bin/python3 -I "${SECUREPC_BIN_DIR}/securepc-admin-helper" db-rekey || true)"
+        printf '%s\n' "${OUT_JSON}" | /usr/bin/python3 -I "${_UI}" generic ${EXTRA_FLAG}
+        ;;
+
     ack|clear-alerts)
         run_root truncate -s 0 \
             "${VAR_LOG_DIR}/unread-alerts.log" \
@@ -409,7 +681,7 @@ case "${cmd}" in
         ;;
 
     version|-v|--version|-V)
-        echo "SecurePC v${SECUREPC_VERSION:-1.3.0}"
+        echo "SecurePC v${SECUREPC_VERSION:-2.2.0}"
         exit 0
         ;;
 
@@ -423,7 +695,18 @@ Usage: ${CLI_NAME} <command> [arguments]
 
 Commands:
   status                    Show firewall backend, sets/chains, daemon & GeoIP stats
-  doctor                    Run 8-point production security & bypass health check
+  doctor                    Run 10-point production security, PQC vault & bypass health check
+  console [--port N]        Start the offline localhost Forensic Web Console (127.0.0.1)
+  tray                      Start the native GTK3 System Tray Shield (out of window space)
+  forensics <PID>           Run deep Linux process forensics & execution graph on a PID
+  privesc | suid [--all]    Audit SUID/SGID, capabilities, userspace root files & sudoers
+  harden [scan|apply|rollback|heal|baseline]
+                            Self-aware Linux hardening, persistence hunter & Dual-PQC rollback
+  heal | self-heal          Run immediate self-healing verification & repair cycle
+  twin                      Print live System Twin hardware, LSM & workload awareness JSON
+  db-verify                 Cryptographically verify SQLCipher SHA-512 + ML-DSA-87 audit chain
+  db-rekey                  Rotate 256-bit SQLCipher DEK & re-wrap with ML-KEM-1024 + X448
+  allow-temp <CIDR> [MIN]   Temporarily allow IP/CIDR for N minutes (default 15m, kernel timeout)
   banner | login-banner     Display SecurePC banner & interactive login traffic summary
   lookup <TARGET>           Attribute traffic by domain, IP, program, or PID
   cert <IP> [PORT] [SNI]    Inspect RIR GeoIP & OpenSSL X.509 certificate for an IP

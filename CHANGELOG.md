@@ -6,6 +6,62 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.2.0] - 2026-12-09
+
+### Security (Bulletproofing & Anti-Bypass Audit Remediations)
+- **AUD-01 — Verdict-First NFQUEUE & Bounded Worker Pool (`bin/securepc-monitor.py`)**: Sends kernel `NF_ACCEPT`/`NF_DROP` verdicts immediately before `/proc` correlation, replaces unbounded thread spawning with a bounded 2-worker post-verdict pool + per-IP cooldown, eliminating non-root queue saturation / `FAIL_OPEN` bypass and thread-exhaustion DoS.
+- **AUD-02 & AUD-03 — Anti-QUIC (`UDP/443`) & Expanded Anti-DoH Enforcement (`bin/build-firewall-ruleset.py`, `bin/securepc_geo_cert.py`, `bin/securepc-browser-policy.py`, `etc/securepc.conf`)**: Added `BLOCK_PUBLIC_QUIC="1"` (silent instant ICMP reject forcing browsers onto inspected TCP/443 TLS 1.3 in `<1ms`), expanded DoH IP & SNI blocklists (`dns.sb`, `wikimedia-dns.org`, `switch.ch`, `ffmuc.net`, `libredns.gr`, `rethinkdns`, `mullvad`, `odoh`/Apple Private Relay), added opt-in `ENFORCE_SYSTEM_DNS_ONLY="0"`, and added Vivaldi/Brave managed policy drop-in paths.
+- **AUD-04 & AUD-07 — Closed Probe Blind Spot & Split-Packet DPI Evasion (`bin/securepc-monitor.py`, `bin/build-firewall-ruleset.py`)**: Restricted `is_active_probe()` NFQUEUE exemption strictly to `uid == 0`, added a bounded 2 KiB per-flow TCP prefix reassembly buffer catching split `"SSH-"` banners and segmented TLS ClientHello SNIs, and expanded NFQUEUE TCP inspection window to `ct original packets <= 10`.
+- **AUD-05 — IPC Concurrency Caps & Root `cert` SSRF Guard (`bin/securepc_ipc.py`)**: Added bounded client concurrency (`16`), SSE subscriber cap (`12`), single-flight scan locks with cooldowns, and locked non-root `op: "cert"` probes strictly to public unicast IPs and standard TLS ports (`12/min` rate limit).
+- **AUD-06 — Zero-Cache Polkit, Single-Use Console Bootstrap Nonce & Exact-Port CSRF (`etc/com.crowinnovations.securepc.policy`, `bin/securepc-console.py`, `bin/securepc-tray.py`, `web/app.js`)**: Hardened Polkit `<allow_active>` to `auth_admin` (eliminates 5-minute silent reuse window), replaced CLI `?token=` with a single-use 20-second bootstrap nonce (`/?boot=`) so `/proc/<pid>/cmdline` never holds a reusable token, enforced exact-port `Host`/`Origin` checks, and required `X-SecurePC-CSRF` / `X-SecurePC-Token` on all `POST /api/v1/action` calls.
+- **AUD-08, AUD-09, AUD-10 & AUD-13 — Allowlist CIDR Guard, Daemon Protection, Resource Limits & Bridge Isolation**: Blocked overly broad allowlist CIDRs (`0.0.0.0/0`, `::/0`, `< /16` v4, `< /48` v6), protected kernel threads & critical system daemons in `_protect_pid()`, added systemd `MemoryHigh=512M` / `MemoryMax=768M` / `TasksMax=256` / `OOMScoreAdjust=-500` + `/etc/logrotate.d/securepc`, and isolated container bridges (`docker0`, `br-*`, `podman*`, `virbr*`) from physical LAN inbound policy.
+
+### Changed
+- **Official CROW Innovations CLI Banner (`bin/securepc-banner.sh`)**: Upgraded to the full 32×9 CROW emblem paired with 5-line ASCII `SecurePC` wordmark, responsive `100`/`80`/`<80`-column layouts, and CROW Innovations copyright & GPL-3.0 attribution footer.
+- **Executive CLI Formatting (`bin/securepc_cli_ui.py`)**: Replaced raw JSON terminal output across `harden`, `heal`, `twin`, `db-verify`, `db-rekey`, and `allow-temp` with clean, color-coded human reports (`--json` remains available for scripting).
+
+---
+
+## [2.1.0] - 2026-12-09
+
+### Added
+- **Self-Aware Linux Hardening, Persistence Hunter & Continuous System Twin (`bin/securepc_platform.py`, `bin/securepc_hardening.py`, `bin/securepc_remediate.py`)**:
+  - Cross-distro OS/kernel (`5.4`–`7.x+`)/LSM (`AppArmor`/`SELinux`/`Landlock`/`Yama`)/init (`systemd`/`OpenRC`/`runit`/`SysV`)/hardware (`x86_64`/`aarch64`/`riscv64`, hybrid Intel+NVIDIA GPUs, UEFI Secure Boot, TPM 2.0) and active workload (`Docker`/`Podman`/`KVM`/`WireGuard`/`Tailscale`/`Chromium`/`Flatpak`/`SSH`) self-awareness engine.
+  - 43 isolated, fault-tolerant checks across 6 domains (**Kernel & Memory**, **Network Stack**, **Persistence Hunter**, **Identity & SSH**, **MAC & Boot**, **Crypto & Integrity**) with strict 4-Tier Blast-Radius Safety Gating (Tier A Safe Auto-Remediate, Tier B Workload-Guarded, Tier C Audit/Advisory Only).
+  - Automatic workload guardrails protecting Docker, WireGuard/Tailscale, Chromium/Electron/Flatpak sandboxes, and proprietary NVIDIA/DKMS drivers from destabilizing mutations.
+  - **Transactional Remediation & Self-Healing Engine**: Dual-PQC signed pre-change rollback snapshots, atomic isolated `99-securepc-hardening.conf` drop-ins, post-apply health verification with automatic error-correcting rollback on failure, managed-config corruption quarantine/restore, Tier-A drift auto-healing, and PQC `.bak` shadow envelope auto-recovery.
+  - Full Console (`Hardening & Twin` tab + Drift/Self-Heal/Rollback history modal), Tray shortcut, and CLI (`securepc harden`, `securepc heal`, `securepc twin`) integration.
+- **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0 Dual-Family Post-Quantum Cryptography (`bin/securepc_pqc_crypto.py`)**:
+  - Upgraded hybrid KEM to **`X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM`** (with seamless backward-compatible unwrapping of `X25519 + ML-KEM-1024`).
+  - Added **Dual-Family Category 5 Signatures** pairing **`ML-DSA-87`** (FIPS 204, lattice) with stateless hash-based **`SLH-DSA-SHA2-256f`** (FIPS 205, zero lattice assumptions) on hardening baselines, rollback manifests, and compliance exports, backed by a 4-tier cross-distro provider fallback stack.
+
+---
+
+## [2.0.0] - 2026-12-09
+
+### Added
+- **Post-Quantum Cryptography (PQC) Secured Forensic Database (`bin/securepc_pqc_crypto.py`, `bin/securepc_db.py`)**:
+  - Encrypted SQLCipher WAL database (`/var/log/securepc/events.db`, AES-256-CBC + HMAC-SHA512 per 4 KiB page) whose 256-bit Database Encryption Key (DEK) is envelope-wrapped using **NIST FIPS 203 Hybrid `ML-KEM-1024 + X25519` → `HKDF-SHA512` → `AES-256-GCM`**.
+  - Tamper-evident **SHA-512 hash chain** sealed with **NIST FIPS 204 `ML-DSA-87`** digital signatures across audit checkpoints and detached signed CSV forensic exports (`securepc db-verify`, `securepc db-rekey`).
+- **Deep Linux Endpoint Process Forensics & Interactive Flow Graph (`bin/securepc_forensics.py`, `web/app.js`)**:
+  - Full `/proc` parent ancestry & child tree, ELF SHA-256 hashing, `dpkg`/`rpm` manifest integrity verification, fileless (`memfd:` / `(deleted)`) & reverse-shell stdio socket FD detection, `LD_PRELOAD` / `/tmp` shared library checks, Linux capability decoding, Docker container attribution, Firefox/Chromium originating tab correlation, and strictly on-demand VirusTotal v3 hash lookup.
+  - Full-range interactive SVG Flow Graph matching WinSecurePC: free-range drag-to-reposition cards anywhere on the canvas with 8px magnetic alignment snap guides and live-updating Bezier edges, background pan, per-node/per-branch `[−]` / `[+N]` collapse & right-click expand, plus `Collapse Branches`, `Expand All`, and `Reset Layout` controls.
+- **SUID Bit & Privilege Escalation / Userspace-Root Scanner (`bin/securepc_privesc_scanner.py`, `securepc privesc`)**:
+  - Audits SUID/SGID binaries (with batched `dpkg` verification and GTFOBins shell/exec escape detection), Linux file capabilities (`getcap`), root-owned or writable executables in user space (`/home/*`, `/tmp`, `/var/tmp`, `/dev/shm`, `/usr/local`, `/opt`), root `systemd` services targeting user-space or writable binaries, `/etc/ld.so.preload`, and `/etc/sudoers` + `/etc/sudoers.d/*` (`NOPASSWD`, GTFOBins escapes, `SETENV`, `LD_PRELOAD`, wildcards) with `ML-DSA-87` signed report export.
+- **Tray-First System Shield & Offline Localhost Forensic Web Console (`bin/securepc-tray.py`, `bin/securepc-console.py`, `web/*`)**:
+  - Native GTK3 / `AyatanaAppIndicator3` system tray shield (out of window space, color-coded Emerald / Amber / Crimson / Red) with live LAN peer & RX/TX readout and one-click console launcher.
+  - 100% offline localhost console (`127.0.0.1` + 256-bit bearer token + strict Host/Origin/CSRF checks) styled in WinSecurePC's Obsidian & Cyber-Emerald theme with full-viewport layout, dedicated **Local Network (LAN & Containers)** view, Live Connections deck, interactive Process Flow Graph, **PrivEsc & SUID** audit tab, Blue Team SQLCipher Log Scanner, 239-country FVEY Policy Matrix, 15-minute `nftables` timeout allowlists (`securepc allow-temp`), and **About** tab with live GitHub Semantic Version update checker.
+- **Polkit Privilege Separation (`bin/securepc-admin-helper`, `etc/com.crowinnovations.securepc.policy`)**:
+  - Read-only live telemetry via `/run/securepc/control.sock` (`0660 root:securepc`); all mutating firewall, policy, PQC rekey, and process freeze (`SIGSTOP`) / kill actions require OS-level Polkit authentication.
+
+### Fixed
+- **False-Positive LAN Threat Alerts (`bin/build-firewall-ruleset.py`, `bin/securepc-monitor.py`, `etc/securepc.conf`)**:
+  - Added `meta pkttype { broadcast, multicast }` and `fib daddr type { broadcast, multicast }` silent drops (plus `iptables` `addrtype BROADCAST/MULTICAST`) so directed subnet broadcasts (e.g. `192.168.0.255`) never trigger `[SECUREPC-BLK:UNSOLICITED-IN]` alerts.
+  - Added `ALLOW_LAN_INBOUND="1"` default so legitimate unicast Private LAN and local Docker bridge connections are allowed and audited in `private-lan.log` while Public Internet remains strictly `policy drop;`.
+  - Stopped inbound blocked events from polluting `outbound-internet.log` / `outbound-summary.txt` and fixed inbound GeoIP attribution to evaluate remote `src_ip`.
+
+---
+
 ## [1.3.0] - 2026-12-06
 
 ### Added

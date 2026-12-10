@@ -32,7 +32,7 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAR_LIB_DIR = "/var/lib/securepc"
 LOG_DIR_VAR = "/var/log/securepc"
-SECUREPC_VERSION = "1.3.0"
+SECUREPC_VERSION = "2.2.0"
 for _vf in ("/usr/local/lib/securepc/VERSION", os.path.join(BASE_DIR, "VERSION")):
     if os.path.isfile(_vf):
         try:
@@ -274,11 +274,18 @@ COMMERCIAL_TECH_TLDS = {
 KNOWN_DOH_DOMAINS = {
     "dns.google",
     "dns.google.com",
+    "dns64.dns.google",
     "8888.google",
     "cloudflare-dns.com",
+    "dns.cloudflare.com",
     "one.one.one.one",
     "1dot1dot1dot1.cloudflare-dns.com",
     "mozilla.cloudflare-dns.com",
+    "chrome.cloudflare-dns.com",
+    "security.cloudflare-dns.com",
+    "family.cloudflare-dns.com",
+    "dns64.cloudflare-dns.com",
+    "odoh.cloudflare-dns.com",
     "dns.quad9.net",
     "dns9.quad9.net",
     "dns10.quad9.net",
@@ -289,10 +296,35 @@ KNOWN_DOH_DOMAINS = {
     "dns.adguard-dns.com",
     "dns.adguard.com",
     "doh.mullvad.net",
+    "dns.mullvad.net",
     "adblock.dns.mullvad.net",
+    "base.dns.mullvad.net",
+    "extended.dns.mullvad.net",
+    "family.dns.mullvad.net",
+    "all.dns.mullvad.net",
     "freedns.controld.com",
     "doh.cleanbrowsing.org",
     "dns.twnic.tw",
+    "dns.sb",
+    "doh.dns.sb",
+    "doh.applied-privacy.net",
+    "dns.switch.ch",
+    "doh.ffmuc.net",
+    "wikimedia-dns.org",
+    "doh.libredns.gr",
+    "dns.digitale-gesellschaft.ch",
+    "doh.dnswarden.com",
+    "sky.rethinkdns.com",
+    "dns.rethinkdns.com",
+    "doh.pub",
+    "dns.alidns.com",
+    "doh.360.cn",
+    "dns.surfsharkdns.com",
+    "doh.tiar.app",
+    "doh.tiarap.org",
+    "oblivious.dns.apple.com",
+    "mask.icloud.com",
+    "mask-h2.icloud.com",
 }
 
 US_AND_GENERIC_TLDS = {

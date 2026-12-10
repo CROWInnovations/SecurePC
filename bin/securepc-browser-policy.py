@@ -21,7 +21,9 @@ CHROMIUM_POLICY_DIRS = [
     "/etc/chromium-browser/policies/managed",
     "/etc/opt/chrome/policies/managed",
     "/etc/brave/policies/managed",
+    "/etc/opt/brave/policies/managed",
     "/etc/opt/edge/policies/managed",
+    "/etc/vivaldi/policies/managed",
 ]
 
 CHROMIUM_DROPIN_NAME = "securepc-dns.json"
