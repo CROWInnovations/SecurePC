@@ -99,7 +99,7 @@ case "${cmd}" in
         echo "=== [2] Kernel Firewall Ruleset & Block Counters (${ACTIVE_BE}) ==="
         if [ "${ACTIVE_BE}" = "nftables" ] && command -v nft >/dev/null 2>&1; then
             if run_root nft list table inet securepc >/dev/null 2>&1; then
-                run_root nft list chains inet securepc | grep -E 'chain |counter packets [1-9]' || true
+                (run_root nft -t list table inet securepc 2>/dev/null || run_root nft list table inet securepc 2>/dev/null) | grep -E 'chain |counter packets [1-9]' || true
                 echo ""
                 echo "=== [3] Loaded Dual-Stack nftables Interval Sets ==="
                 for s in beijing_v4 aliyuncs_v4 cn_v4 ru_v4 ir_v4 me_v4 doh_v4 dyn_blk_v4 cn_v6 ru_v6 ir_v6 me_v6 doh_v6 dyn_blk_v6; do
