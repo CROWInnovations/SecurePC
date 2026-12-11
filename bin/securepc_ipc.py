@@ -195,7 +195,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "2.4.2",
+        version: str = "2.4.3",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
         db_recover_callback: Optional[Callable[[], Any]] = None,
     ):
@@ -1803,7 +1803,7 @@ class SecurePCIPCServer:
             if app_logs_op in ("inventory", "tail"):
                 log_dir = os.path.dirname(self.unread_log_path) or "/var/log/securepc"
                 pol_p = os.path.join(self.conf_dir, "log-policy.json")
-                pol = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True, "updated_at": "Default"}
+                pol = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True, "write_jsonl": False, "updated_at": "Default"}
                 if os.path.isfile(pol_p):
                     try:
                         with open(pol_p, "r", encoding="utf-8") as rf:
@@ -2029,6 +2029,14 @@ class SecurePCIPCServer:
             res = self._remediate_mgr.update_twin_baseline(rep)
             self._last_drift = {"drift_detected": False, "drift_count": 0, "regressions": 0, "events": [], "baseline_recorded_at": res.get("recorded_at", "")}
             return {"ok": True, "data": res}
+
+        if op == "db_compact":
+            if caller_uid != 0:
+                return {"ok": False, "error": "Root privilege required for db_compact"}
+            active_db = self._ensure_db_active()
+            if not active_db:
+                return {"ok": False, "error": "Forensic database is not active"}
+            return {"ok": True, "data": active_db.compact()}
 
         if op == "db_rekey":
             if caller_uid != 0:

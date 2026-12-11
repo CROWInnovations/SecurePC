@@ -11,6 +11,7 @@ GitHub:  https://github.com/CROWInnovations/SecurePC
 import ctypes
 import datetime
 import grp
+import gzip
 import ipaddress
 import json
 import os
@@ -26,6 +27,11 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
+
+try:
+    import syslog as _syslog_mod
+except ImportError:
+    _syslog_mod = None
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -146,6 +152,19 @@ daemon_cfg = {
     "BLOCK_PUBLIC_SSH": True,
     "ENABLE_OPENSSL_PROBES": True,
 }
+log_policy_cfg = {
+    "max_size_mb": 50,
+    "retention_days": 90,
+    "max_rotations": 14,
+    "compress": True,
+    "write_jsonl": False,
+}
+_open_log_handles: dict[str, dict] = {}
+_rot_bg_lock = threading.Lock()
+_syslog_ready = False
+_summary_last_flush: dict[str, float] = {}
+_summary_dirty: set[str] = set()
+_kernel_log_proc = None
 custom_blocked_domains: set[str] = set()
 custom_allowed_domains: set[str] = set()  # SECUREPC_BLOCKS_ALLOW_PATCH_V2
 custom_allowed_nets: list = []
@@ -162,6 +181,7 @@ ipc_server = None
 
 # Async enrichment queue so capture & NFQUEUE threads never stall on OpenSSL handshakes
 enrichment_queue: "queue.Queue[dict]" = queue.Queue(maxsize=5000)
+db_write_queue: "queue.Queue[dict]" = queue.Queue(maxsize=10000)
 
 # Bounded process & deduplication caches
 pid_metadata_cache = BoundedDict(maxsize=8192)
@@ -295,8 +315,30 @@ def load_daemon_policy_config():
         except Exception:
             pass
 
+    new_log_pol = {
+        "max_size_mb": 50,
+        "retention_days": 90,
+        "max_rotations": 14,
+        "compress": True,
+        "write_jsonl": False,
+    }
+    pol_file = os.path.join(CONF_DIR, "log-policy.json")
+    if os.path.isfile(pol_file):
+        try:
+            with open(pol_file, "r", encoding="utf-8", errors="replace") as pf:
+                raw_lp = json.load(pf)
+            if isinstance(raw_lp, dict):
+                new_log_pol["max_size_mb"] = max(5, min(1000, int(raw_lp.get("max_size_mb", 50))))
+                new_log_pol["retention_days"] = max(7, min(3650, int(raw_lp.get("retention_days", 90))))
+                new_log_pol["max_rotations"] = max(2, min(365, int(raw_lp.get("max_rotations", 14))))
+                new_log_pol["compress"] = bool(raw_lp.get("compress", True))
+                new_log_pol["write_jsonl"] = bool(raw_lp.get("write_jsonl", False))
+        except Exception:
+            pass
+
     with policy_lock:
         daemon_cfg.update(new_cfg)
+        log_policy_cfg.update(new_log_pol)
         custom_blocked_domains.clear()
         custom_blocked_domains.update(doms)
         custom_allowed_domains.clear()
@@ -919,21 +961,183 @@ def inspect_pid(pid: int, fallback_comm: str = "unknown", fallback_uid: int = -1
     return info
 
 
-def write_audit_log(var_path: str, line: str):
-    """Append tamper-protected audit record strictly to /var/log/securepc (0640 root:securepc/adm)."""
+def is_loopback_addr(ip_s: str) -> bool:
+    if not ip_s:
+        return False
+    s = ip_s.strip().lower()
+    return (
+        s.startswith("127.")
+        or s in ("::1", "0:0:0:0:0:0:0:1")
+        or s.startswith("::ffff:127.")
+    )
+
+
+def close_all_log_handles() -> None:
+    """Flush and close all persistent audit log file handles (called on SIGHUP & shutdown)."""
     with log_lock:
-        try:
-            created = not os.path.exists(var_path)
-            with open(var_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-            if created:
-                os.chmod(var_path, 0o640)
+        for entry in _open_log_handles.values():
+            fh = entry.get("fh")
+            if fh is not None:
                 try:
-                    os.chown(var_path, 0, LOG_GID)
+                    fh.flush()
+                    fh.close()
+                except Exception:
+                    pass
+        _open_log_handles.clear()
+
+
+def _compress_and_prune_worker(rot_path: str, do_compress: bool, retention_days: int) -> None:
+    with _rot_bg_lock:
+        if do_compress and os.path.isfile(rot_path):
+            gz_tmp = rot_path + ".gz.tmp"
+            gz_dst = rot_path + ".gz"
+            try:
+                st_r = os.stat(rot_path)
+                with open(rot_path, "rb") as src_f, open(gz_tmp, "wb") as raw_out:
+                    with gzip.GzipFile(filename=os.path.basename(rot_path), mode="wb", fileobj=raw_out, compresslevel=6, mtime=int(st_r.st_mtime)) as gz_f:
+                        shutil.copyfileobj(src_f, gz_f, length=131072)
+                os.chmod(gz_tmp, 0o640)
+                try:
+                    os.chown(gz_tmp, 0, LOG_GID)
                 except PermissionError:
                     pass
+                os.replace(gz_tmp, gz_dst)
+                os.unlink(rot_path)
+            except Exception:
+                if os.path.exists(gz_tmp):
+                    try:
+                        os.unlink(gz_tmp)
+                    except OSError:
+                        pass
+        cutoff = time.time() - (max(7, retention_days) * 86400.0)
+        try:
+            for entry in os.scandir(LOG_DIR_VAR):
+                if entry.is_file(follow_symlinks=False) and re.search(r"\.\d+(\.gz)?$", entry.name):
+                    st_e = entry.stat(follow_symlinks=False)
+                    if st_e.st_mtime < cutoff:
+                        os.unlink(entry.path)
+        except OSError:
+            pass
+
+
+def _rotate_single_log_unlocked(var_path: str, max_rot: int, do_compress: bool, retention_days: int) -> None:
+    cur = _open_log_handles.pop(var_path, None)
+    if cur and cur.get("fh") is not None:
+        try:
+            cur["fh"].flush()
+            cur["fh"].close()
         except Exception:
             pass
+    if not os.path.isfile(var_path):
+        return
+    for idx in range(max_rot, 0, -1):
+        for sfx in ("", ".gz"):
+            src_p = f"{var_path}.{idx}{sfx}"
+            if not os.path.exists(src_p):
+                continue
+            if idx >= max_rot:
+                try:
+                    os.unlink(src_p)
+                except OSError:
+                    pass
+            else:
+                dst_p = f"{var_path}.{idx + 1}{sfx}"
+                try:
+                    os.replace(src_p, dst_p)
+                except OSError:
+                    pass
+    rot_one = f"{var_path}.1"
+    try:
+        os.replace(var_path, rot_one)
+    except OSError:
+        return
+    threading.Thread(
+        target=_compress_and_prune_worker,
+        args=(rot_one, do_compress, retention_days),
+        daemon=True,
+        name="spc-log-gzip",
+    ).start()
+
+
+def write_audit_log(var_path: str, line: str):
+    """Append tamper-protected audit record via persistent line-buffered handle with proactive max_size_mb rollover."""
+    with policy_lock:
+        max_bytes = int(log_policy_cfg.get("max_size_mb", 50)) * 1048576
+        max_rot = int(log_policy_cfg.get("max_rotations", 14))
+        do_comp = bool(log_policy_cfg.get("compress", True))
+        ret_days = int(log_policy_cfg.get("retention_days", 90))
+
+    now = time.time()
+    is_unread_queue = var_path in (UNREAD_LOG_VAR, UNREAD_NON_US_VAR)
+
+    with log_lock:
+        try:
+            entry = _open_log_handles.get(var_path)
+            if entry is not None:
+                fh = entry["fh"]
+                if entry["writes"] >= 128 or entry["bytes_since_stat"] >= 131072 or (now - entry["last_stat"]) >= 1.0:
+                    entry["last_stat"] = now
+                    entry["writes"] = 0
+                    entry["bytes_since_stat"] = 0
+                    try:
+                        st_cur = os.stat(var_path)
+                        if st_cur.st_ino != entry["ino"] or st_cur.st_dev != entry["dev"]:
+                            try:
+                                fh.close()
+                            except Exception:
+                                pass
+                            _open_log_handles.pop(var_path, None)
+                            entry = None
+                        elif not is_unread_queue and st_cur.st_size >= max_bytes:
+                            _rotate_single_log_unlocked(var_path, max_rot, do_comp, ret_days)
+                            entry = None
+                    except FileNotFoundError:
+                        try:
+                            fh.close()
+                        except Exception:
+                            pass
+                        _open_log_handles.pop(var_path, None)
+                        entry = None
+
+            if entry is None:
+                created = not os.path.exists(var_path)
+                if not created and not is_unread_queue:
+                    try:
+                        if os.path.getsize(var_path) >= max_bytes:
+                            _rotate_single_log_unlocked(var_path, max_rot, do_comp, ret_days)
+                            created = True
+                    except OSError:
+                        pass
+                fh = open(var_path, "a", encoding="utf-8", buffering=1)
+                if created:
+                    os.chmod(var_path, 0o640)
+                    try:
+                        os.chown(var_path, 0, LOG_GID)
+                    except PermissionError:
+                        pass
+                st_new = os.fstat(fh.fileno())
+                entry = {"fh": fh, "ino": st_new.st_ino, "dev": st_new.st_dev, "writes": 0, "bytes_since_stat": 0, "last_stat": now}
+                _open_log_handles[var_path] = entry
+
+            entry["fh"].write(line + "\n")
+            entry["writes"] += 1
+            entry["bytes_since_stat"] += len(line) + 1
+        except Exception:
+            _open_log_handles.pop(var_path, None)
+
+
+def emit_security_syslog(alert_line: str) -> None:
+    """Emit blocked-packet warning via in-process syslog (zero fork/exec overhead)."""
+    global _syslog_ready
+    if _syslog_mod is None:
+        return
+    try:
+        if not _syslog_ready:
+            _syslog_mod.openlog("SECUREPC-FIREWALL", 0, _syslog_mod.LOG_AUTH)
+            _syslog_ready = True
+        _syslog_mod.syslog(_syslog_mod.LOG_WARNING, alert_line)
+    except Exception:
+        pass
 
 
 def write_atomic_summary(var_path: str, content: str):
@@ -959,7 +1163,19 @@ def format_port_col(src_port: str, dst_port: str, proto: str) -> str:
     return f"{dp}/{proto}"
 
 
-def flush_outbound_summary():
+def _should_flush_summary(var_path: str, force: bool) -> bool:
+    now = time.time()
+    if not force and (now - _summary_last_flush.get(var_path, 0.0)) < 5.0:
+        _summary_dirty.add(var_path)
+        return False
+    _summary_dirty.discard(var_path)
+    _summary_last_flush[var_path] = now
+    return True
+
+
+def flush_outbound_summary(force: bool = False):
+    if not _should_flush_summary(OUTBOUND_SUMMARY_VAR, force):
+        return
     lines = []
     header = (
         f"{'LAST SEEN':<19} | {'STATUS':<9} | {'COUNTRY':<19} | {'PID / PPID':<15} | "
@@ -986,7 +1202,9 @@ def flush_outbound_summary():
     write_atomic_summary(OUTBOUND_SUMMARY_VAR, "\n".join(lines) + "\n")
 
 
-def flush_private_lan_summary():
+def flush_private_lan_summary(force: bool = False):
+    if not _should_flush_summary(PRIVATE_SUMMARY_VAR, force):
+        return
     lines = []
     header = (
         f"{'LAST SEEN':<19} | {'DIRECTION':<9} | {'PEER LAN IP':<21} | {'PORT (S->D)':<14} | "
@@ -1012,7 +1230,9 @@ def flush_private_lan_summary():
     write_atomic_summary(PRIVATE_SUMMARY_VAR, "\n".join(lines) + "\n")
 
 
-def flush_non_us_summary():
+def flush_non_us_summary(force: bool = False):
+    if not _should_flush_summary(NON_US_SUMMARY_VAR, force):
+        return
     lines = []
     header = (
         f"{'LAST SEEN':<19} | {'POLICY':<8} | {'COUNTRY':<19} | {'PID / PPID':<15} | "
@@ -1083,35 +1303,38 @@ def record_non_us_traffic(
     )
     write_audit_log(NON_US_LOG_VAR, human_line)
 
-    json_obj = {
-        "timestamp": ts,
-        "policy": policy,
-        "status": status,
-        "country_code": eff_cc,
-        "country_name": eval_res.get("effective_country", ""),
-        "country_label": country_label,
-        "ip_country_code": eval_res.get("ip_cc", ""),
-        "geoip_cidr": eval_res.get("geoip_cidr", ""),
-        "non_us_reasons": eval_res.get("non_us_reasons", []),
-        "protocol": proto,
-        "port": int(dst_port) if str(dst_port).isdigit() else dst_port,
-        "src_ip": src_ip,
-        "src_port": int(src_port) if str(src_port).isdigit() else src_port,
-        "dst_ip": dst_ip,
-        "dst_port": int(dst_port) if str(dst_port).isdigit() else dst_port,
-        "domain": best_domain,
-        "openssl_cert_summary": cert_summary,
-        "openssl_cert": eval_res.get("cert", {}),
-        "pid": pid,
-        "ppid": ppid,
-        "user": user,
-        "service": service,
-        "software": software,
-        "binary": exe,
-        "cmdline": cmdline,
-        "note": note,
-    }
-    write_audit_log(NON_US_JSONL_VAR, json.dumps(json_obj))
+    with policy_lock:
+        write_jsonl = bool(log_policy_cfg.get("write_jsonl", False))
+    if write_jsonl:
+        json_obj = {
+            "timestamp": ts,
+            "policy": policy,
+            "status": status,
+            "country_code": eff_cc,
+            "country_name": eval_res.get("effective_country", ""),
+            "country_label": country_label,
+            "ip_country_code": eval_res.get("ip_cc", ""),
+            "geoip_cidr": eval_res.get("geoip_cidr", ""),
+            "non_us_reasons": eval_res.get("non_us_reasons", []),
+            "protocol": proto,
+            "port": int(dst_port) if str(dst_port).isdigit() else dst_port,
+            "src_ip": src_ip,
+            "src_port": int(src_port) if str(src_port).isdigit() else src_port,
+            "dst_ip": dst_ip,
+            "dst_port": int(dst_port) if str(dst_port).isdigit() else dst_port,
+            "domain": best_domain,
+            "openssl_cert_summary": cert_summary,
+            "openssl_cert": eval_res.get("cert", {}),
+            "pid": pid,
+            "ppid": ppid,
+            "user": user,
+            "service": service,
+            "software": software,
+            "binary": exe,
+            "cmdline": cmdline,
+            "note": note,
+        }
+        write_audit_log(NON_US_JSONL_VAR, json.dumps(json_obj))
 
     if not is_blocked and not match_ignore_rule(software, service, exe, src_ip, dst_ip, str(dst_port), best_domain, False):
         flag_key = (eff_cc, dst_ip, str(dst_port), best_domain, service, software)
@@ -1246,46 +1469,47 @@ def process_enriched_event(ev: dict):
             write_audit_log(BLOCKED_LOG_VAR, alert_line)
             if not match_ignore_rule(comm, service, exe, src_ip, dst_ip, dst_port, domain, is_inbound_event):
                 write_audit_log(UNREAD_LOG_VAR, alert_line)
-            try:
-                subprocess.run(
-                    ["logger", "-p", "security.warn", "-t", "SECUREPC-FIREWALL", alert_line],
-                    timeout=2,
-                )
-            except Exception:
-                pass
+            emit_security_syslog(alert_line)
 
-    conn_line = (
-        f"[{ts}] STATUS={display_status:<9} COUNTRY=\"{country_label}\" PROTO={proto:<4} PORT={dst_port} "
-        f"SRC={src_ip}:{src_port} -> DST={dst_ip}:{dst_port} DOMAIN=\"{domain}\" | "
-        f"PID={pid} PPID={ppid} USER={user} SERVICE={service} BINARY={exe} CMD=\"{cmdline}\""
-        + (f" | NOTE={note}" if note else "")
-    )
-    write_audit_log(CONN_LOG_VAR, conn_line)
+    is_loopback_ev = is_loopback_addr(src_ip) or is_loopback_addr(dst_ip)
+    with policy_lock:
+        write_jsonl = bool(log_policy_cfg.get("write_jsonl", False))
 
-    conn_json = {
-        "timestamp": ts,
-        "status": display_status,
-        "country_code": eff_cc,
-        "country": country_label,
-        "is_non_us": eval_res["is_non_us"],
-        "protocol": proto,
-        "port": int(dst_port) if dst_port.isdigit() else dst_port,
-        "src_ip": src_ip,
-        "src_port": int(src_port) if src_port.isdigit() else src_port,
-        "dst_ip": dst_ip,
-        "dst_port": int(dst_port) if dst_port.isdigit() else dst_port,
-        "domain": domain,
-        "openssl_cert_summary": eval_res["cert_summary"],
-        "pid": pid,
-        "ppid": ppid,
-        "user": user,
-        "service": service,
-        "binary": exe,
-        "process": comm,
-        "cmdline": cmdline,
-        "note": note,
-    }
-    write_audit_log(CONN_JSONL_VAR, json.dumps(conn_json))
+    conn_json = None
+    if not is_loopback_ev or status == "BLOCKED":
+        conn_line = (
+            f"[{ts}] STATUS={display_status:<9} COUNTRY=\"{country_label}\" PROTO={proto:<4} PORT={dst_port} "
+            f"SRC={src_ip}:{src_port} -> DST={dst_ip}:{dst_port} DOMAIN=\"{domain}\" | "
+            f"PID={pid} PPID={ppid} USER={user} SERVICE={service} BINARY={exe} CMD=\"{cmdline}\""
+            + (f" | NOTE={note}" if note else "")
+        )
+        write_audit_log(CONN_LOG_VAR, conn_line)
+
+        if write_jsonl:
+            conn_json = {
+                "timestamp": ts,
+                "status": display_status,
+                "country_code": eff_cc,
+                "country": country_label,
+                "is_non_us": eval_res["is_non_us"],
+                "protocol": proto,
+                "port": int(dst_port) if dst_port.isdigit() else dst_port,
+                "src_ip": src_ip,
+                "src_port": int(src_port) if src_port.isdigit() else src_port,
+                "dst_ip": dst_ip,
+                "dst_port": int(dst_port) if dst_port.isdigit() else dst_port,
+                "domain": domain,
+                "openssl_cert_summary": eval_res["cert_summary"],
+                "pid": pid,
+                "ppid": ppid,
+                "user": user,
+                "service": service,
+                "binary": exe,
+                "process": comm,
+                "cmdline": cmdline,
+                "note": note,
+            }
+            write_audit_log(CONN_JSONL_VAR, json.dumps(conn_json))
 
     # Persist to PQC-encrypted SQLCipher forensic DB and publish to live IPC subscribers
     try:
@@ -1328,7 +1552,10 @@ def process_enriched_event(ev: dict):
         }
         if ev_scope != "LOOPBACK" or ev_verdict == "BLOCKED":
             if forensic_db is not None:
-                db_record["id"] = forensic_db.insert_event(db_record)
+                try:
+                    db_write_queue.put_nowait(db_record)
+                except queue.Full:
+                    pass
             if ipc_server is not None:  # SECUREPC_LIVE_SCANNER_PATCH_V5
                 _ig_id = match_ignore_rule(ev_sw, service, exe, src_ip, dst_ip, dst_port, domain, is_inbound_event)
                 if _ig_id:
@@ -1359,11 +1586,12 @@ def process_enriched_event(ev: dict):
             )
             write_audit_log(OUTBOUND_LOG_VAR, out_line)
 
-            out_json = dict(conn_json)
-            out_json["software"] = software
-            out_json["geoip_cidr"] = eval_res["geoip_cidr"]
-            out_json["openssl_cert"] = eval_res["cert"]
-            write_audit_log(OUTBOUND_JSONL_VAR, json.dumps(out_json))
+            if write_jsonl and conn_json is not None:
+                out_json = dict(conn_json)
+                out_json["software"] = software
+                out_json["geoip_cidr"] = eval_res["geoip_cidr"]
+                out_json["openssl_cert"] = eval_res["cert"]
+                write_audit_log(OUTBOUND_JSONL_VAR, json.dumps(out_json))
 
             summary_key = (service, software, dst_ip, dst_port, proto, domain if dst_port in ("53", "853", "5353") else "")
             with log_lock:
@@ -1430,11 +1658,12 @@ def process_enriched_event(ev: dict):
                 + (f" | NOTE={note}" if note else "")
             )
             write_audit_log(PRIVATE_LOG_VAR, lan_line)
-            lan_json = dict(conn_json)
-            lan_json["direction"] = direction
-            lan_json["peer_ip"] = peer_ip
-            lan_json["software"] = software
-            write_audit_log(PRIVATE_JSONL_VAR, json.dumps(lan_json))
+            if write_jsonl and conn_json is not None:
+                lan_json = dict(conn_json)
+                lan_json["direction"] = direction
+                lan_json["peer_ip"] = peer_ip
+                lan_json["software"] = software
+                write_audit_log(PRIVATE_JSONL_VAR, json.dumps(lan_json))
 
             lan_sum_key = (direction, peer_ip, dst_port, proto, service, software)
             with log_lock:
@@ -1474,14 +1703,17 @@ def enqueue_connection(
     iface: str = "",
     explicit_domain: str = "",
 ):
+    if status != "BLOCKED" and (is_loopback_addr(src_ip) or is_loopback_addr(dst_ip)):
+        return
     if is_self_or_probe_process(proc_info.get("pid", 0), proc_info, dst_ip, str(dst_port)):
         return
 
-    key = (status, proto, src_ip, str(src_port), dst_ip, str(dst_port), proc_info.get("pid", 0))
+    key = (proto, src_ip, str(src_port), dst_ip, str(dst_port))
     now = time.time()
     if status != "BLOCKED":
-        last_t = seen_connections.get(key, 0)
-        if now - last_t < 5.0:
+        dedup_ttl = 60.0 if note.startswith(("socket-", "active-")) else 15.0
+        last_t = seen_connections.get(key, 0.0)
+        if now - last_t < dedup_ttl:
             return
         seen_connections[key] = now
 
@@ -2433,7 +2665,9 @@ def trace_pipe_worker():
                         if not ms:
                             continue
                         fam, proto_s, sport, dport, saddr, daddr, oldst, newst = ms.groups()
-                        if newst not in ("TCP_SYN_SENT", "TCP_ESTABLISHED", "TCP_LISTEN"):
+                        if newst not in ("TCP_SYN_SENT", "TCP_ESTABLISHED"):
+                            continue
+                        if is_loopback_addr(saddr) or is_loopback_addr(daddr) or daddr in ("0.0.0.0", "::"):
                             continue
                         if cert_inspector.is_active_probe(daddr, dport):
                             continue
@@ -2451,6 +2685,9 @@ def trace_pipe_worker():
                         else:
                             pinfo = inspect_pid(pid, comm)
                             cache_proc_event(proto, saddr, sport, daddr, dport, pinfo)
+
+                        if newst == "TCP_SYN_SENT" and str(sport) == "0":
+                            continue
 
                         is_in_syn = oldst == "TCP_SYN_RECV"
                         enqueue_connection(
@@ -2552,12 +2789,7 @@ def ss_poller_worker():
         time.sleep(3)
 
 
-def kernel_block_log_worker():
-    """Follow kernel logs for [SECUREPC-BLK:*], [SECUREPC-OUT:*], and [SECUREPC-IN:*] events."""
-    re_sec = re.compile(r"\[SECUREPC-(BLK|OUT|IN):([A-Z0-9_-]+)\]\s+(.*)")
-    re_kv = re.compile(r"(\w+)=([^\s]+)")
-
-    proc = None  # SECUREPC_FULL_AUDIT_PATCH_V13: Multi-distro dmesg -> journalctl -kf -> /dev/kmsg fallback
+def _open_kernel_log_reader():
     for _kcmd in (["dmesg", "--follow", "--level=warn,notice,info"], ["journalctl", "-kf", "--no-pager", "-o", "cat"]):
         if not shutil.which(_kcmd[0]):
             continue
@@ -2565,99 +2797,123 @@ def kernel_block_log_worker():
             _cand = subprocess.Popen(_kcmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
             time.sleep(0.15)
             if _cand.poll() is None:
-                proc = _cand
-                break
+                return _cand
         except Exception:
             continue
-    if proc is None:
+    try:
+        kmsg_fh = open("/dev/kmsg", "r", encoding="utf-8", errors="replace")
+        kmsg_fh.seek(0, os.SEEK_END)
+        return type("_KmsgReader", (), {"stdout": kmsg_fh, "terminate": lambda self=None: kmsg_fh.close()})()
+    except Exception:
+        return None
+
+
+def kernel_block_log_worker():
+    """Follow kernel logs for [SECUREPC-BLK:*], [SECUREPC-OUT:*], and [SECUREPC-IN:*] events with auto-restart."""
+    global _kernel_log_proc
+    re_sec = re.compile(r"\[SECUREPC-(BLK|OUT|IN):([A-Z0-9_-]+)\]\s+(.*)")
+    re_kv = re.compile(r"(\w+)=([^\s]+)")
+
+    while running:
+        proc = _open_kernel_log_reader()
+        _kernel_log_proc = proc
+        if proc is None:
+            time.sleep(3.0)
+            continue
+
+        startup_cutoff = time.time() + 0.4
         try:
-            kmsg_fh = open("/dev/kmsg", "r", encoding="utf-8", errors="replace")
-            kmsg_fh.seek(0, os.SEEK_END)
-            proc = type("_KmsgReader", (), {"stdout": kmsg_fh})()
+            for line in proc.stdout:
+                if not running:
+                    break
+                if time.time() < startup_cutoff:
+                    continue
+                m = re_sec.search(line)
+                if not m:
+                    continue
+                kind, category, kv_str = m.groups()
+                kvs = dict(re_kv.findall(kv_str))
+                src_ip = kvs.get("SRC", "0.0.0.0")
+                dst_ip = kvs.get("DST", "0.0.0.0")
+                proto = kvs.get("PROTO", "IP")
+                spt = kvs.get("SPT", "0")
+                dpt = kvs.get("DPT", "0")
+                uid_s = kvs.get("UID", "")
+                out_if = kvs.get("OUT", "")
+                in_if = kvs.get("IN", "")
+                mac_s = kvs.get("MAC", "")
+
+                # Never promote L2/L3 broadcast or multicast LAN chatter into threat alerts or LAN audit logs
+                if is_broadcast_or_multicast(dst_ip, mac_s) and (
+                    kind == "IN" or (kind == "BLK" and category == "UNSOLICITED-IN")
+                ):
+                    continue
+
+                if kind == "OUT" and cert_inspector.is_active_probe(dst_ip, dpt):
+                    continue
+
+                if kind == "IN" or (kind == "BLK" and category in ("INBOUND", "UNSOLICITED-IN")):
+                    pinfo = find_listening_process(proto, dst_ip, dpt)
+                else:
+                    pinfo = find_correlating_process(proto, src_ip, spt, dst_ip, dpt, uid_s)
+                if kind == "OUT" and is_self_or_probe_process(pinfo.get("pid", 0), pinfo, dst_ip, dpt):
+                    continue
+
+                ts = get_timestamp()
+                if kind == "BLK":
+                    enqueue_connection(
+                        ts=ts,
+                        status="BLOCKED",
+                        proto=proto,
+                        src_ip=src_ip,
+                        src_port=spt,
+                        dst_ip=dst_ip,
+                        dst_port=dpt,
+                        proc_info=pinfo,
+                        note=f"Blocked by SecurePC kernel firewall ({category})",
+                        category=category,
+                        is_kernel_block=True,
+                        iface=out_if or in_if,
+                    )
+                elif kind == "IN":
+                    enqueue_connection(
+                        ts=ts,
+                        status="INBOUND",
+                        proto=proto,
+                        src_ip=src_ip,
+                        src_port=spt,
+                        dst_ip=dst_ip,
+                        dst_port=dpt,
+                        proc_info=pinfo,
+                        note=f"netfilter-inbound ({in_if or 'lan'})",
+                        category=category,
+                        iface=in_if,
+                    )
+                else:
+                    enqueue_connection(
+                        ts=ts,
+                        status="OUTBOUND",
+                        proto=proto,
+                        src_ip=src_ip,
+                        src_port=spt,
+                        dst_ip=dst_ip,
+                        dst_port=dpt,
+                        proc_info=pinfo,
+                        note=f"netfilter-outbound ({out_if or 'net'})",
+                        category=category,
+                    )
         except Exception:
-            return
-
-    startup_cutoff = time.time() + 0.4
-
-    for line in proc.stdout:
-        if not running:
-            break
-        if time.time() < startup_cutoff:
-            continue
-        m = re_sec.search(line)
-        if not m:
-            continue
-        kind, category, kv_str = m.groups()
-        kvs = dict(re_kv.findall(kv_str))
-        src_ip = kvs.get("SRC", "0.0.0.0")
-        dst_ip = kvs.get("DST", "0.0.0.0")
-        proto = kvs.get("PROTO", "IP")
-        spt = kvs.get("SPT", "0")
-        dpt = kvs.get("DPT", "0")
-        uid_s = kvs.get("UID", "")
-        out_if = kvs.get("OUT", "")
-        in_if = kvs.get("IN", "")
-        mac_s = kvs.get("MAC", "")
-
-        # Never promote L2/L3 broadcast or multicast LAN chatter into threat alerts or LAN audit logs
-        if is_broadcast_or_multicast(dst_ip, mac_s) and (
-            kind == "IN" or (kind == "BLK" and category == "UNSOLICITED-IN")
-        ):
-            continue
-
-        if kind == "OUT" and cert_inspector.is_active_probe(dst_ip, dpt):
-            continue
-
-        if kind == "IN" or (kind == "BLK" and category in ("INBOUND", "UNSOLICITED-IN")):
-            pinfo = find_listening_process(proto, dst_ip, dpt)
-        else:
-            pinfo = find_correlating_process(proto, src_ip, spt, dst_ip, dpt, uid_s)
-        if kind == "OUT" and is_self_or_probe_process(pinfo.get("pid", 0), pinfo, dst_ip, dpt):
-            continue
-
-        ts = get_timestamp()
-        if kind == "BLK":
-            enqueue_connection(
-                ts=ts,
-                status="BLOCKED",
-                proto=proto,
-                src_ip=src_ip,
-                src_port=spt,
-                dst_ip=dst_ip,
-                dst_port=dpt,
-                proc_info=pinfo,
-                note=f"Blocked by SecurePC kernel firewall ({category})",
-                category=category,
-                is_kernel_block=True,
-                iface=out_if or in_if,
-            )
-        elif kind == "IN":
-            enqueue_connection(
-                ts=ts,
-                status="INBOUND",
-                proto=proto,
-                src_ip=src_ip,
-                src_port=spt,
-                dst_ip=dst_ip,
-                dst_port=dpt,
-                proc_info=pinfo,
-                note=f"netfilter-inbound ({in_if or 'lan'})",
-                category=category,
-                iface=in_if,
-            )
-        else:
-            enqueue_connection(
-                ts=ts,
-                status="OUTBOUND",
-                proto=proto,
-                src_ip=src_ip,
-                src_port=spt,
-                dst_ip=dst_ip,
-                dst_port=dpt,
-                proc_info=pinfo,
-                note=f"netfilter-outbound ({out_if or 'net'})",
-                category=category,
-            )
+            pass
+        finally:
+            try:
+                if hasattr(proc, "terminate"):
+                    proc.terminate()
+            except Exception:
+                pass
+            if _kernel_log_proc is proc:
+                _kernel_log_proc = None
+        if running:
+            time.sleep(1.5)
 
 
 def seed_initial_outbound_summary():
@@ -2704,9 +2960,87 @@ def seed_initial_outbound_summary():
         pass
 
 
+def flush_pending_db_batch(max_items: int = 256) -> int:
+    if forensic_db is None:
+        return 0
+    batch: list[dict] = []
+    while len(batch) < max_items:
+        try:
+            batch.append(db_write_queue.get_nowait())
+        except queue.Empty:
+            break
+    if not batch:
+        return 0
+    try:
+        if hasattr(forensic_db, "insert_events_batch"):
+            forensic_db.insert_events_batch(batch)
+        else:
+            for rec in batch:
+                rec["id"] = forensic_db.insert_event(rec)
+    except Exception:
+        pass
+    finally:
+        for _ in batch:
+            try:
+                db_write_queue.task_done()
+            except ValueError:
+                pass
+    return len(batch)
+
+
+def db_batch_writer_worker():
+    """Coalesce forensic DB inserts into 0.5s / 64-row atomic SQLCipher WAL transactions."""
+    while running:
+        try:
+            first = db_write_queue.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        batch = [first]
+        deadline = time.time() + 0.35
+        while len(batch) < 64:
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            try:
+                batch.append(db_write_queue.get(timeout=min(0.05, rem)))
+            except queue.Empty:
+                break
+        try:
+            if forensic_db is not None:
+                if hasattr(forensic_db, "insert_events_batch"):
+                    forensic_db.insert_events_batch(batch)
+                else:
+                    for rec in batch:
+                        rec["id"] = forensic_db.insert_event(rec)
+        except Exception:
+            pass
+        finally:
+            for _ in batch:
+                try:
+                    db_write_queue.task_done()
+                except ValueError:
+                    pass
+
+
 def handle_shutdown(signum, frame):
-    global running
+    global running, _kernel_log_proc
     running = False
+    try:
+        if _kernel_log_proc is not None and hasattr(_kernel_log_proc, "terminate"):
+            _kernel_log_proc.terminate()
+    except Exception:
+        pass
+    try:
+        with log_lock:
+            if OUTBOUND_SUMMARY_VAR in _summary_dirty:
+                flush_outbound_summary(force=True)
+            if PRIVATE_SUMMARY_VAR in _summary_dirty:
+                flush_private_lan_summary(force=True)
+            if NON_US_SUMMARY_VAR in _summary_dirty:
+                flush_non_us_summary(force=True)
+    except Exception:
+        pass
+    close_all_log_handles()
     try:
         if ipc_server is not None:
             ipc_server.stop()
@@ -2714,6 +3048,8 @@ def handle_shutdown(signum, frame):
         pass
     try:
         if forensic_db is not None:
+            while flush_pending_db_batch(max_items=512) > 0:
+                pass
             forensic_db.close()
     except Exception:
         pass
@@ -2723,8 +3059,9 @@ def handle_shutdown(signum, frame):
 
 
 def handle_reload(signum, frame):
-    """Hot-reload GeoIP tables and domain policy lists on SIGHUP."""
+    """Hot-reload GeoIP tables, domain policy lists, and reopen rotated log descriptors on SIGHUP."""
     try:
+        close_all_log_handles()
         load_daemon_policy_config()
         geo_db.load()
         load_cidr_and_domain_seeds()
@@ -2789,7 +3126,7 @@ def main():
             sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
             forensic_db = None
         try:
-            ver_str = "2.4.2"
+            ver_str = "2.4.3"
             for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
                 if os.path.isfile(vf):
                     ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str
@@ -2819,21 +3156,24 @@ def main():
 
     filenames = [
         "connections.log",
-        "connections.jsonl",
         "outbound-internet.log",
-        "outbound-internet.jsonl",
         "outbound-summary.txt",
         "private-lan.log",
-        "private-lan.jsonl",
         "private-lan-summary.txt",
         "non-us-traffic.log",
-        "non-us-traffic.jsonl",
         "non-us-summary.txt",
         "unread-non-us.log",
         "blocked-alerts.log",
         "unread-alerts.log",
         "securepc-app.log",
     ]
+    if log_policy_cfg.get("write_jsonl", False):
+        filenames.extend([
+            "connections.jsonl",
+            "outbound-internet.jsonl",
+            "private-lan.jsonl",
+            "non-us-traffic.jsonl",
+        ])
     for fname in filenames:
         p = os.path.join(LOG_DIR_VAR, fname)
         if not os.path.exists(p):
@@ -2849,10 +3189,11 @@ def main():
         f"[{datetime.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}] [INFO] [securepc-monitor] "
         f"Daemon started (PID={MY_PID}, backend={get_active_firewall_backend()}, allow_domains={len(custom_allowed_domains)}, ignore_rules={len(custom_ignore_rules)})",
     )
-    flush_outbound_summary()
-    flush_private_lan_summary()
-    flush_non_us_summary()
+    flush_outbound_summary(force=True)
+    flush_private_lan_summary(force=True)
+    flush_non_us_summary(force=True)
 
+    threading.Thread(target=db_batch_writer_worker, daemon=True, name="spc-db-batch").start()
     for _ in range(4):
         threading.Thread(target=enrichment_worker, daemon=True).start()
 

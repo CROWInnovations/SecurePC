@@ -6,6 +6,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.4.3] - 2026-12-10
+
+### Changed & Optimized
+- **Dedicated Dashboard `Settings` Page (`web/index.html`, `web/app.js`, `web/styles.css`, `bin/securepc-console.py`)**:
+  - Added a dedicated `Settings` tab (`#pane-settings`) on a non-wrapping single-row tab bar and moved the local SecurePC Software Logs & Retention Policy controls, archive/rotation actions, log stream inventory, and full-height live internal log viewer out of `About` (`#pane-about`) into `Settings`.
+  - Added an optional **JSONL Mirror Files** toggle (`write_jsonl`, default `off`) so `events.db` (SQLCipher) and `.log` streams operate without 2× `.jsonl` flat-file write amplification unless explicitly enabled.
+- **High-Efficiency Log Pipeline, Immediate Gzip Rollover & SQLCipher Batching (`bin/securepc-monitor.py`, `bin/securepc_db.py`, `bin/securepc-admin-helper`, `install.sh`)**:
+  - **Loopback Noise Elimination & Socket Deduplication**: Filtered internal `127.0.0.1` / `::1` loopback chatter out of `connections.log` / `.jsonl` (unless `BLOCKED`) and unified open-socket deduplication (`15s` state transitions, `60s` `ss` established heartbeats).
+  - **Persistent Line-Buffered Handles & Proactive `maxsize` Gzip Rollover**: Replaced per-line `open()`/`close()` syscalls with persistent line-buffered handles reopened on `SIGHUP` or inode change, added proactive in-daemon `max_size_mb` rotation with background gzip compression, dropped `copytruncate`/`delaycompress` in `/etc/logrotate.d/securepc` so `.1` archives compress immediately by ~97%, throttled summary file flushes to `5s`, replaced `subprocess.run(["logger"])` with in-process `syslog`, and added auto-restart + clean shutdown termination to the kernel block log reader.
+  - **SQLCipher Batch Transactions, Prepared Statement Cache & Incremental Vacuum**: Added thread-safe `sqlite3_stmt` caching, `PRAGMA auto_vacuum = INCREMENTAL`, `insert_events_batch()` (`0.5s` / `64`-row WAL batch commits), and `compact()` WAL truncation + freelist reclamation on log rollover.
+
+---
+
 ## [2.4.2] - 2026-12-10
 
 ### Added & Fixed

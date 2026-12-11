@@ -178,7 +178,7 @@ def main() -> int:
 
     if action == "reload":
         _reload_fw()
-        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
         return _out(True, "Reloaded SecurePC firewall and monitor policy.")
 
     if action == "block":
@@ -195,12 +195,14 @@ def main() -> int:
             if "." not in dom or not re.match(r"^[a-z0-9.-]{2,253}$", dom):
                 return _out(False, f"Invalid IP/CIDR or domain: {target}")
             _append_unique_line(os.path.join(CONF_DIR, "blocklist-domains.txt"), dom)
-            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
             return _out(True, f"Blocked domain {dom} via NFQUEUE DPI.")
 
     # SECUREPC_IGNORED_TAB_PATCH_V4: Manage /etc/securepc/ignore-rules.json (mutes alerts WITHOUT modifying nftables!)
     # SECUREPC_APP_LOGS_IDLE_PATCH_V8: Manage SecurePC Software Log Policy & On-Demand Rollover/Prune
     if action in ("log-policy", "log-rotate-now") or (action == "allow" and args and args[0].strip() in ("--log-policy", "--log-rotate-now")):
+        import grp
+        import gzip
         import time
 
         is_rot_now = (action == "log-rotate-now") or (args and args[0].strip() == "--log-rotate-now")
@@ -208,8 +210,19 @@ def main() -> int:
         pol_path = os.path.join(CONF_DIR, "log-policy.json")
         lr_path = "/etc/logrotate.d/securepc"
 
+        log_grp = "root"
+        log_gid = 0
+        for cand_g in ("securepc", "adm"):
+            try:
+                gr = grp.getgrnam(cand_g)
+                log_grp = cand_g
+                log_gid = gr.gr_gid
+                break
+            except KeyError:
+                continue
+
         def _read_pol() -> dict:
-            d = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True}
+            d = {"max_size_mb": 50, "retention_days": 90, "max_rotations": 14, "compress": True, "write_jsonl": False}
             if os.path.isfile(pol_path):
                 try:
                     with open(pol_path, "r", encoding="utf-8") as rf:
@@ -220,7 +233,90 @@ def main() -> int:
                     pass
             return d
 
-        def _prune_expired_archives(days_keep: int) -> tuple[int, int]:
+        def _compress_uncompressed_archives() -> tuple[int, int]:
+            """Gzip any lingering uncompressed .1/.2 archives (e.g. from older delaycompress policies) & idle .jsonl files."""
+            comp_cnt = 0
+            saved_b = 0
+            if not os.path.isdir(VAR_LOG_DIR):
+                return 0, 0
+            for entry in list(os.scandir(VAR_LOG_DIR)):
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                nm = entry.name
+                if re.search(r"\.\d+$", nm) and not nm.endswith(".gz"):
+                    src_p = entry.path
+                    dst_gz = src_p + ".gz"
+                    tmp_gz = dst_gz + f".tmp-{os.getpid()}"
+                    try:
+                        st_s = entry.stat(follow_symlinks=False)
+                        if st_s.st_size == 0:
+                            os.unlink(src_p)
+                            continue
+                        with open(src_p, "rb") as rf, open(tmp_gz, "wb") as raw_wf:
+                            with gzip.GzipFile(filename=nm, mode="wb", fileobj=raw_wf, compresslevel=6, mtime=int(st_s.st_mtime)) as gzf:
+                                shutil.copyfileobj(rf, gzf, length=131072)
+                        os.chmod(tmp_gz, 0o640)
+                        try:
+                            os.chown(tmp_gz, 0, log_gid)
+                        except OSError:
+                            pass
+                        gz_sz = os.path.getsize(tmp_gz)
+                        if os.path.exists(dst_gz):
+                            # Avoid clobbering an existing .N.gz; find next free slot
+                            base_pre, num_s = src_p.rsplit(".", 1)
+                            slot = int(num_s)
+                            while os.path.exists(f"{base_pre}.{slot}.gz"):
+                                slot += 1
+                            dst_gz = f"{base_pre}.{slot}.gz"
+                        os.replace(tmp_gz, dst_gz)
+                        os.unlink(src_p)
+                        comp_cnt += 1
+                        saved_b += max(0, int(st_s.st_size) - int(gz_sz))
+                    except Exception:
+                        if os.path.exists(tmp_gz):
+                            try:
+                                os.unlink(tmp_gz)
+                            except OSError:
+                                pass
+            return comp_cnt, saved_b
+
+        def _archive_disabled_active_jsonl(max_rot: int, do_comp: bool) -> tuple[int, int]:
+            """When write_jsonl is disabled, archive any non-empty legacy *.jsonl files so they stop occupying hundreds of MB."""
+            arch_cnt = 0
+            saved_b = 0
+            if not os.path.isdir(VAR_LOG_DIR):
+                return 0, 0
+            for entry in list(os.scandir(VAR_LOG_DIR)):
+                if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".jsonl"):
+                    continue
+                try:
+                    st_j = entry.stat(follow_symlinks=False)
+                    if st_j.st_size == 0:
+                        os.unlink(entry.path)
+                        continue
+                    base_p = entry.path
+                    for idx in range(max_rot, 0, -1):
+                        for sfx in ("", ".gz"):
+                            sp = f"{base_p}.{idx}{sfx}"
+                            if not os.path.exists(sp):
+                                continue
+                            if idx >= max_rot:
+                                os.unlink(sp)
+                            else:
+                                os.replace(sp, f"{base_p}.{idx + 1}{sfx}")
+                    rot_p = f"{base_p}.1"
+                    os.replace(base_p, rot_p)
+                    arch_cnt += 1
+                    if do_comp:
+                        c_n, s_b = _compress_uncompressed_archives()
+                        saved_b += s_b
+                except OSError:
+                    pass
+            if arch_cnt > 0:
+                subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
+            return arch_cnt, saved_b
+
+        def _prune_expired_archives(days_keep: int, max_rot: int = 14) -> tuple[int, int]:
             cutoff = time.time() - (days_keep * 86400.0)
             removed_cnt = 0
             freed_b = 0
@@ -230,10 +326,12 @@ def main() -> int:
                         continue
                     nm = entry.name
                     # Never delete active SQLCipher DB or active primary .log/.jsonl files; prune only rotated archives (.1, .2.gz, etc.)
-                    if re.search(r"\.\d+(\.gz)?$", nm):
+                    m_rot = re.search(r"\.(\d+)(\.gz)?$", nm)
+                    if m_rot:
                         try:
+                            gen_num = int(m_rot.group(1))
                             st_e = entry.stat(follow_symlinks=False)
-                            if st_e.st_mtime < cutoff:
+                            if st_e.st_mtime < cutoff or gen_num > max_rot:
                                 os.unlink(entry.path)
                                 removed_cnt += 1
                                 freed_b += int(st_e.st_size)
@@ -246,17 +344,29 @@ def main() -> int:
             rot_ok = True
             lr_bin = shutil.which("logrotate") or ("/usr/sbin/logrotate" if os.path.exists("/usr/sbin/logrotate") else "")  # SECUREPC_FULL_AUDIT_PATCH_V13
             if os.path.isfile(lr_path) and lr_bin:
-                pr_lr = subprocess.run([lr_bin, lr_path], capture_output=True, text=True, timeout=30)
+                pr_lr = subprocess.run([lr_bin, lr_path], capture_output=True, text=True, timeout=45)
                 rot_ok = (pr_lr.returncode == 0)
-            rem_c, freed_bytes = _prune_expired_archives(int(pol.get("retention_days", 90)))
-            freed_mb = freed_bytes / 1048576.0
+            saved_comp = 0
+            comp_c = 0
+            if not bool(pol.get("write_jsonl", False)):
+                _, s_j = _archive_disabled_active_jsonl(int(pol.get("max_rotations", 14)), bool(pol.get("compress", True)))
+                saved_comp += s_j
+            if bool(pol.get("compress", True)):
+                comp_c, s_c = _compress_uncompressed_archives()
+                saved_comp += s_c
+            rem_c, freed_bytes = _prune_expired_archives(int(pol.get("retention_days", 90)), int(pol.get("max_rotations", 14)))
+            try:
+                _ipc_root_call("db_compact", {}, timeout=20.0)
+            except Exception:
+                pass
+            total_freed_mb = (freed_bytes + saved_comp) / 1048576.0
             return _out(
                 rot_ok,
-                f"Executed SecurePC log rollover check (max {pol['max_size_mb']} MB · {pol['retention_days']}-day retention); pruned {rem_c} expired archive(s) ({freed_mb:.2f} MiB freed).",
+                f"Executed SecurePC log rollover & compression (max {pol['max_size_mb']} MB · {pol['retention_days']}-day retention); compressed {comp_c} archive(s), pruned {rem_c} expired archive(s) ({total_freed_mb:.2f} MiB reclaimed).",
             )
 
         if len(lp_args) < 3:
-            return _out(False, "Usage: --log-policy <max_size_mb> <retention_days> <max_rotations> [compress_0_or_1]")
+            return _out(False, "Usage: --log-policy <max_size_mb> <retention_days> <max_rotations> [compress_0_or_1] [write_jsonl_0_or_1]")
         try:
             max_mb = int(lp_args[0])
             ret_days = int(lp_args[1])
@@ -269,16 +379,19 @@ def main() -> int:
             return _out(False, "Rollover retention timeframe must be between 7 and 3650 days.")
         if not (2 <= max_rot <= 365):
             return _out(False, "Rotated archive count must be between 2 and 365.")
+        cur_pol = _read_pol()
         comp_bool = True if len(lp_args) < 4 else (str(lp_args[3]).strip().lower() not in ("0", "false", "no"))
+        jsonl_bool = bool(cur_pol.get("write_jsonl", False)) if len(lp_args) < 5 else (str(lp_args[4]).strip().lower() not in ("0", "false", "no"))
 
         new_pol = {
             "max_size_mb": max_mb,
             "retention_days": ret_days,
             "max_rotations": max_rot,
             "compress": comp_bool,
+            "write_jsonl": jsonl_bool,
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
         }
-        comp_block = "    compress\n    delaycompress\n" if comp_bool else ""
+        comp_block = "    compress\n" if comp_bool else ""
         lr_text = (
             f"# Managed by SecurePC Software Log Policy (SECUREPC_APP_LOGS_IDLE_PATCH_V8)\n"
             f"/var/log/securepc/*.log /var/log/securepc/*.jsonl {{\n"
@@ -286,11 +399,16 @@ def main() -> int:
             f"    maxsize {max_mb}M\n"
             f"    maxage {ret_days}\n"
             f"    rotate {max_rot}\n"
+            f"    nodateext\n"
             f"{comp_block}"
-            f"    copytruncate\n"
             f"    missingok\n"
             f"    notifempty\n"
-            f"    create 0640 root securepc\n"
+            f"    create 0640 root {log_grp}\n"
+            f"    sharedscripts\n"
+            f"    postrotate\n"
+            f"        systemctl kill --kill-who=main -s HUP securepc-monitor.service >/dev/null 2>&1 || pkill -HUP -f securepc-monitor.py >/dev/null 2>&1 || true\n"
+            f"        systemctl kill --kill-who=main -s HUP rsyslog.service >/dev/null 2>&1 || true\n"
+            f"    endscript\n"
             f"}}\n"
         )
         os.makedirs(CONF_DIR, mode=0o755, exist_ok=True)
@@ -313,11 +431,26 @@ def main() -> int:
         os.chmod(tmp_pol, 0o644)
         os.replace(tmp_pol, pol_path)
 
-        rem_c, _ = _prune_expired_archives(ret_days)
+        subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
+        saved_b = 0
+        if not jsonl_bool:
+            _, s_j = _archive_disabled_active_jsonl(max_rot, comp_bool)
+            saved_b += s_j
+        if comp_bool:
+            _, s_c = _compress_uncompressed_archives()
+            saved_b += s_c
+        rem_c, freed_b = _prune_expired_archives(ret_days, max_rot)
+        reclaimed_mb = (saved_b + freed_b) / 1048576.0
+        extra_note = []
+        if rem_c:
+            extra_note.append(f"pruned {rem_c} expired archive(s)")
+        if reclaimed_mb >= 0.1:
+            extra_note.append(f"{reclaimed_mb:.1f} MiB reclaimed")
         return _out(
             True,
-            f"Saved SecurePC Software Log Policy: {max_mb} MB max file size · {ret_days}-day rollover retention · {max_rot} archives ({'gzip' if comp_bool else 'uncompressed'})"
-            + (f" · pruned {rem_c} expired archive(s)." if rem_c else "."),
+            f"Saved SecurePC Software Log Policy: {max_mb} MB max file size · {ret_days}-day retention · {max_rot} archives "
+            f"({'gzip' if comp_bool else 'uncompressed'}, JSONL mirror {'on' if jsonl_bool else 'off'})"
+            + (f" · {' · '.join(extra_note)}." if extra_note else "."),
         )
 
     if action in ("ignore", "unignore") or (action == "allow" and args and args[0].strip() in ("--ignore", "--unignore")):
@@ -435,7 +568,7 @@ def main() -> int:
             if len(kept_rules) == len(rules):
                 return _out(False, f"Ignore rule '{key}' not found.")
             _save_ig_rules(kept_rules)
-            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
             return _out(True, f"Removed ignore rule ({key}) — normal dashboard alerts restored.")
 
         # Parse `--ignore <SCOPE> <PROCESS> <TARGET> [NOTE]`
@@ -516,7 +649,7 @@ def main() -> int:
         updated_rules.insert(0, new_rule)
         _save_ig_rules(updated_rules)
         pruned_cnt = _prune_unread_logs_for_rule(new_rule)
-        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
         proc_desc = f"{proc_clean} -> " if proc_clean != "*" else ""
         port_desc = f":{port_str}" if port_str else ""
         prune_desc = f" (cleared {pruned_cnt} queued unread alert(s))" if pruned_cnt else ""
@@ -612,7 +745,7 @@ def main() -> int:
                     pass
 
             _reload_fw()
-            subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+            subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
             if removed_any:
                 return _out(True, f"Removed '{r_target}' from SecurePC whitelist and updated kernel firewall.")
             return _out(False, f"Entry '{r_target}' was not found in the active whitelist.")
@@ -702,7 +835,7 @@ def main() -> int:
                 added_msgs.append(f"{resolved_cnt} resolved endpoint IP(s)")
 
         _reload_fw()
-        subprocess.run(["systemctl", "kill", "-s", "HUP", "securepc-monitor.service"], check=False)
+        subprocess.run(["systemctl", "kill", "--kill-who=main", "-s", "HUP", "securepc-monitor.service"], check=False)
         return _out(True, "Whitelisted: " + ", ".join(added_msgs))
 
     if action == "allow-temp":

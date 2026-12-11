@@ -195,6 +195,8 @@ class SQLCipherConnection:
         self._lib = ctypes.CDLL(lib_path)
         self._setup_prototypes()
         self._db = ctypes.c_void_p()
+        self._conn_lock = threading.RLock()
+        self._stmt_cache: dict[str, ctypes.c_void_p] = {}
         flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         rc = self._lib.sqlite3_open_v2(db_path.encode("utf-8"), ctypes.byref(self._db), flags, None)
         if rc != SQLITE_OK or not self._db:
@@ -211,9 +213,12 @@ class SQLCipherConnection:
                 self.exec_script(eff_pragmas)
             if enable_wal:
                 self.exec_script(
+                    "PRAGMA auto_vacuum = INCREMENTAL;\n"
                     "PRAGMA journal_mode = WAL;\n"
                     "PRAGMA synchronous = NORMAL;\n"
                     "PRAGMA temp_store = MEMORY;\n"
+                    "PRAGMA cache_size = -8192;\n"
+                    "PRAGMA wal_autocheckpoint = 2000;\n"
                 )
             # Validate key immediately by reading sqlite_master
             self.query("SELECT count(*) FROM sqlite_master")
@@ -241,6 +246,10 @@ class SQLCipherConnection:
         L.sqlite3_step.restype = ctypes.c_int
         L.sqlite3_finalize.argtypes = [ctypes.c_void_p]
         L.sqlite3_finalize.restype = ctypes.c_int
+        L.sqlite3_reset.argtypes = [ctypes.c_void_p]
+        L.sqlite3_reset.restype = ctypes.c_int
+        L.sqlite3_clear_bindings.argtypes = [ctypes.c_void_p]
+        L.sqlite3_clear_bindings.restype = ctypes.c_int
         L.sqlite3_bind_text.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
         L.sqlite3_bind_text.restype = ctypes.c_int
         L.sqlite3_bind_int64.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int64]
@@ -276,14 +285,35 @@ class SQLCipherConnection:
         raw = self._lib.sqlite3_errmsg(self._db)
         return raw.decode("utf-8", errors="replace") if raw else "unknown error"
 
+    def _finalize_cached_stmts(self) -> None:
+        cache = getattr(self, "_stmt_cache", None)
+        if not cache:
+            return
+        for st in list(cache.values()):
+            if st:
+                try:
+                    self._lib.sqlite3_finalize(st)
+                except Exception:
+                    pass
+        cache.clear()
+
     def exec_script(self, sql: str) -> None:
-        err_ptr = ctypes.c_char_p()
-        rc = self._lib.sqlite3_exec(self._db, sql.encode("utf-8"), None, None, ctypes.byref(err_ptr))
-        if rc != SQLITE_OK:
-            msg = err_ptr.value.decode("utf-8", errors="replace") if err_ptr.value else self._errmsg()
-            if err_ptr.value:
-                self._lib.sqlite3_free(ctypes.cast(err_ptr, ctypes.c_void_p))
-            raise RuntimeError(f"SQLCipher exec failed ({rc}): {msg}")
+        lock = getattr(self, "_conn_lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            if any(tok in sql.upper() for tok in ("REKEY", "VACUUM", "DETACH", "ATTACH", "DROP")):
+                self._finalize_cached_stmts()
+            err_ptr = ctypes.c_char_p()
+            rc = self._lib.sqlite3_exec(self._db, sql.encode("utf-8"), None, None, ctypes.byref(err_ptr))
+            if rc != SQLITE_OK:
+                msg = err_ptr.value.decode("utf-8", errors="replace") if err_ptr.value else self._errmsg()
+                if err_ptr.value:
+                    self._lib.sqlite3_free(ctypes.cast(err_ptr, ctypes.c_void_p))
+                raise RuntimeError(f"SQLCipher exec failed ({rc}): {msg}")
+        finally:
+            if lock is not None:
+                lock.release()
 
     def _bind_params(self, stmt: ctypes.c_void_p, params: tuple[Any, ...]) -> None:
         for idx, val in enumerate(params, start=1):
@@ -304,20 +334,41 @@ class SQLCipherConnection:
             if rc != SQLITE_OK:
                 raise RuntimeError(f"SQLCipher bind failed at {idx}: {self._errmsg()}")
 
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int:
-        stmt = ctypes.c_void_p()
-        sql_b = sql.encode("utf-8")
-        rc = self._lib.sqlite3_prepare_v2(self._db, sql_b, len(sql_b), ctypes.byref(stmt), None)
-        if rc != SQLITE_OK or not stmt:
-            raise RuntimeError(f"SQLCipher prepare failed ({rc}): {self._errmsg()}")
+    def execute(self, sql: str, params: tuple[Any, ...] = (), commit: bool = True) -> int:
+        lock = getattr(self, "_conn_lock", None)
+        if lock is not None:
+            lock.acquire()
         try:
-            self._bind_params(stmt, params)
-            rc = self._lib.sqlite3_step(stmt)
-            if rc not in (SQLITE_DONE, SQLITE_ROW):
-                raise RuntimeError(f"SQLCipher step failed ({rc}): {self._errmsg()}")
-            return int(self._lib.sqlite3_last_insert_rowid(self._db))
+            cache = getattr(self, "_stmt_cache", None)
+            cached_stmt = cache.get(sql) if cache is not None else None
+            if cached_stmt:
+                stmt = cached_stmt
+                is_cached = True
+            else:
+                stmt = ctypes.c_void_p()
+                sql_b = sql.encode("utf-8")
+                rc = self._lib.sqlite3_prepare_v2(self._db, sql_b, len(sql_b), ctypes.byref(stmt), None)
+                if rc != SQLITE_OK or not stmt:
+                    raise RuntimeError(f"SQLCipher prepare failed ({rc}): {self._errmsg()}")
+                is_cached = False
+                if cache is not None and len(cache) < 16:
+                    cache[sql] = stmt
+                    is_cached = True
+            try:
+                self._bind_params(stmt, params)
+                rc = self._lib.sqlite3_step(stmt)
+                if rc not in (SQLITE_DONE, SQLITE_ROW):
+                    raise RuntimeError(f"SQLCipher step failed ({rc}): {self._errmsg()}")
+                return int(self._lib.sqlite3_last_insert_rowid(self._db))
+            finally:
+                if is_cached:
+                    self._lib.sqlite3_reset(stmt)
+                    self._lib.sqlite3_clear_bindings(stmt)
+                else:
+                    self._lib.sqlite3_finalize(stmt)
         finally:
-            self._lib.sqlite3_finalize(stmt)
+            if lock is not None:
+                lock.release()
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         stmt = ctypes.c_void_p()
@@ -364,9 +415,11 @@ class SQLCipherConnection:
         return rows
 
     def rekey(self, new_key_hex: str) -> None:
+        self._finalize_cached_stmts()
         self.exec_script(f"PRAGMA rekey = \"x'{new_key_hex}'\";")
 
     def close(self) -> None:
+        self._finalize_cached_stmts()
         if self._db:
             self._lib.sqlite3_close_v2(self._db)
             self._db = ctypes.c_void_p()
@@ -376,16 +429,21 @@ class FallbackSQLiteConnection:
     """Fallback connection if libsqlcipher is absent on minimal systems (still uses PQC-signed audit chain)."""
 
     def __init__(self, db_path: str):
-        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=5.0)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=5.0, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
-        self._conn.executescript("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+        self._conn.executescript(
+            "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -8192;"
+        )
 
     def exec_script(self, sql: str) -> None:
-        self._conn.executescript(sql)
+        s_strip = sql.strip()
+        if s_strip.upper() in ("BEGIN;", "BEGIN IMMEDIATE;", "COMMIT;", "ROLLBACK;"):
+            self._conn.execute(s_strip.rstrip(";"))
+        else:
+            self._conn.executescript(sql)
 
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+    def execute(self, sql: str, params: tuple[Any, ...] = (), commit: bool = True) -> int:
         cur = self._conn.execute(sql, params)
-        self._conn.commit()
         return int(cur.lastrowid or 0)
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -909,8 +967,8 @@ class SecurePCForensicDB:
                 self._conn.close()
                 self._conn = None
 
-    def insert_event(self, ev: dict[str, Any]) -> int:
-        """Insert a normalized event row and periodically seal a signed ML-DSA-87 checkpoint."""
+    @staticmethod
+    def _normalize_event_record(ev: dict[str, Any]) -> dict[str, Any]:
         rec = {
             "ts_epoch": float(ev.get("ts_epoch") or time.time()),
             "ts_iso": str(ev.get("ts_iso") or datetime.datetime.now().astimezone().isoformat()),
@@ -944,17 +1002,23 @@ class SecurePCForensicDB:
             if isinstance(_v, str) and "\x00" in _v:
                 rec[_k] = _v.replace("\x00", "")
         rec["row_hash"] = _compute_row_hash(rec)
+        return rec
 
+    _INSERT_EVENT_SQL = (
+        "INSERT INTO events ("
+        "ts_epoch, ts_iso, direction, scope, verdict, category, "
+        "country_cc, country_label, proto, src_ip, src_port, dst_ip, dst_port, "
+        "iface, domain, cert_summary, pid, ppid, uid, user, service, software, "
+        "binary, sha256, container_name, cmdline, note, row_hash"
+        ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    )
+
+    def insert_event(self, ev: dict[str, Any]) -> int:
+        """Insert a normalized event row and periodically seal a signed ML-DSA-87 checkpoint."""
+        rec = self._normalize_event_record(ev)
         with self._lock:
             row_id = self._conn.execute(
-                """
-                INSERT INTO events (
-                    ts_epoch, ts_iso, direction, scope, verdict, category,
-                    country_cc, country_label, proto, src_ip, src_port, dst_ip, dst_port,
-                    iface, domain, cert_summary, pid, ppid, uid, user, service, software,
-                    binary, sha256, container_name, cmdline, note, row_hash
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
+                self._INSERT_EVENT_SQL,
                 (
                     rec["ts_epoch"], rec["ts_iso"], rec["direction"], rec["scope"], rec["verdict"],
                     rec["category"], rec["country_cc"], rec["country_label"], rec["proto"],
@@ -973,6 +1037,54 @@ class SecurePCForensicDB:
                 self._prune_old_events()
                 self._last_prune_time = now
             return row_id
+
+    def insert_events_batch(self, events: list[dict[str, Any]]) -> list[int]:
+        """Batch-insert multiple event rows inside one atomic SQLCipher WAL transaction."""
+        if not events:
+            return []
+        if len(events) == 1:
+            rid = self.insert_event(events[0])
+            events[0]["id"] = rid
+            return [rid]
+
+        prepared = [self._normalize_event_record(ev) for ev in events]
+        row_ids: list[int] = []
+        with self._lock:
+            self._conn.exec_script("BEGIN IMMEDIATE;")
+            try:
+                for rec in prepared:
+                    rid = self._conn.execute(
+                        self._INSERT_EVENT_SQL,
+                        (
+                            rec["ts_epoch"], rec["ts_iso"], rec["direction"], rec["scope"], rec["verdict"],
+                            rec["category"], rec["country_cc"], rec["country_label"], rec["proto"],
+                            rec["src_ip"], rec["src_port"], rec["dst_ip"], rec["dst_port"], rec["iface"],
+                            rec["domain"], rec["cert_summary"], rec["pid"], rec["ppid"], rec["uid"],
+                            rec["user"], rec["service"], rec["software"], rec["binary"], rec["sha256"],
+                            rec["container_name"], rec["cmdline"], rec["note"], rec["row_hash"],
+                        ),
+                        commit=False,
+                    )
+                    row_ids.append(rid)
+                self._conn.exec_script("COMMIT;")
+            except Exception:
+                try:
+                    self._conn.exec_script("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+
+            for ev_orig, rid in zip(events, row_ids):
+                ev_orig["id"] = rid
+            self._pending_since_cp += len(row_ids)
+            self._summary_cache = None
+            now = time.time()
+            if self._pending_since_cp >= self.checkpoint_batch_size or (now - self._last_cp_time >= 60.0):
+                self.seal_checkpoint(force=False)
+            if now - self._last_prune_time >= 3600.0:
+                self._prune_old_events()
+                self._last_prune_time = now
+            return row_ids
 
     def seal_checkpoint(self, force: bool = True) -> Optional[dict[str, Any]]:
         """Hash unsealed events into a SHA-512 batch digest chained and signed with ML-DSA-87."""
@@ -1254,8 +1366,46 @@ class SecurePCForensicDB:
                     "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id ASC LIMIT ?)",
                     (drop_n,),
                 )
+            try:
+                self._conn.exec_script("PRAGMA incremental_vacuum(1000);")
+            except Exception:
+                pass
+            try:
+                self._conn.exec_script("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
         except Exception:
             pass
+
+    def compact(self) -> dict[str, Any]:
+        """Prune expired events, reclaim incremental freelist pages, and truncate WAL sidecar."""
+        with self._lock:
+            before_b = sum(
+                os.path.getsize(self.db_path + sfx)
+                for sfx in ("", "-wal", "-shm")
+                if os.path.isfile(self.db_path + sfx)
+            )
+            self._prune_old_events()
+            self.seal_checkpoint(force=False)
+            try:
+                self._conn.exec_script("PRAGMA incremental_vacuum(4000);")
+            except Exception:
+                pass
+            try:
+                self._conn.exec_script("PRAGMA wal_checkpoint(TRUNCATE);")
+            except Exception:
+                pass
+            after_b = sum(
+                os.path.getsize(self.db_path + sfx)
+                for sfx in ("", "-wal", "-shm")
+                if os.path.isfile(self.db_path + sfx)
+            )
+            return {
+                "compacted": True,
+                "before_bytes": before_b,
+                "after_bytes": after_b,
+                "reclaimed_bytes": max(0, before_b - after_b),
+            }
 
     def query_events(
         self,

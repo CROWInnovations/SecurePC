@@ -47,6 +47,8 @@ ALLOWED_ADMIN_ACTIONS = {  # SECUREPC_WHITELIST_COLS_PATCH_V3
     "unallow",
     "ignore",  # SECUREPC_IGNORED_TAB_PATCH_V4
     "unignore",
+    "log-policy",
+    "log-rotate-now",
     "allow-temp",
     "ack",
     "freeze-pid",

@@ -251,6 +251,15 @@ class TestSecurePCv2(unittest.TestCase):
                     resp = c.getresponse()
                     body = resp.read()
                     self.assertEqual(resp.status, 200, f"{path} failed: {body[:200]}")
+                    if path == "/":
+                        html_txt = body.decode("utf-8", errors="replace")
+                        self.assertIn('data-tab="settings"', html_txt)
+                        self.assertIn('id="pane-settings"', html_txt)
+                        settings_chunk = html_txt.split('id="pane-settings"', 1)[1].split('id="pane-about"', 1)[0]
+                        about_chunk = html_txt.split('id="pane-about"', 1)[1]
+                        for log_id in ("abtPolMaxMb", "abtPolJsonl", "btnSaveLogPolicy", "btnRotateLogsNow", "abtSoftLogsList", "abtLogViewerPre"):
+                            self.assertIn(f'id="{log_id}"', settings_chunk)
+                            self.assertNotIn(f'id="{log_id}"', about_chunk)
                     if path.startswith("/api/"):
                         parsed = json.loads(body)
                         self.assertTrue(parsed.get("ok"), f"{path} returned not ok: {parsed}")
@@ -864,6 +873,79 @@ class TestSecurePCv2(unittest.TestCase):
                 self.assertTrue(r_ver["ok"] and r_ver["data"]["valid"], r_ver)
                 if live_holder["db"] is not None:
                     live_holder["db"].close()
+
+    def test_11_v243_log_efficiency_batch_sqlcipher_and_proactive_rotation(self) -> None:
+        from securepc_db import SecurePCForensicDB
+        from securepc_pqc_crypto import SecurePCPQCVault
+
+        spec_m = importlib.util.spec_from_file_location("spc_mon_v243", os.path.join(BIN_DIR, "securepc-monitor.py"))
+        mon = importlib.util.module_from_spec(spec_m)
+        spec_m.loader.exec_module(mon)
+
+        with tempfile.TemporaryDirectory(prefix="spc_test_v243_") as td:
+            # 1. Loopback detection & non-blocked loopback suppression + open-socket deduplication
+            self.assertTrue(mon.is_loopback_addr("127.0.0.1"))
+            self.assertTrue(mon.is_loopback_addr("::1"))
+            self.assertFalse(mon.is_loopback_addr("198.51.100.10"))
+
+            while not mon.enrichment_queue.empty():
+                mon.enrichment_queue.get_nowait()
+            mon.enqueue_connection(
+                ts="2026-12-10 21:00:00 EST", status="ALLOWED", proto="TCP",
+                src_ip="127.0.0.1", src_port="45000", dst_ip="127.0.0.1", dst_port="8080",
+                proc_info={"pid": 999999, "comm": "curl"}, note="state=TCP_SYN_SENT->TCP_ESTABLISHED",
+            )
+            self.assertTrue(mon.enrichment_queue.empty(), "Loopback non-blocked event must be skipped")
+
+            mon.enqueue_connection(
+                ts="2026-12-10 21:00:01 EST", status="OUTBOUND", proto="TCP",
+                src_ip="198.51.100.10", src_port="51200", dst_ip="203.0.113.25", dst_port="443",
+                proc_info={"pid": 999999, "comm": "python3"}, note="netfilter-outbound",
+            )
+            mon.enqueue_connection(
+                ts="2026-12-10 21:00:01 EST", status="ALLOWED", proto="TCP",
+                src_ip="198.51.100.10", src_port="51200", dst_ip="203.0.113.25", dst_port="443",
+                proc_info={"pid": 999999, "comm": "python3"}, note="state=TCP_SYN_SENT->TCP_ESTABLISHED",
+            )
+            self.assertEqual(mon.enrichment_queue.qsize(), 1, "Duplicate OUTBOUND+ALLOWED transition must coalesce")
+
+            # 2. Persistent buffered write_audit_log + proactive size rotation + background gzip
+            mon.LOG_DIR_VAR = td
+            test_log = os.path.join(td, "connections.log")
+            with mon.policy_lock:
+                mon.log_policy_cfg.update({"max_size_mb": 1, "max_rotations": 5, "compress": True, "retention_days": 30})
+            big_line = "X" * 16384
+            for _ in range(70):
+                mon.write_audit_log(test_log, big_line)
+            mon.close_all_log_handles()
+            for _ in range(30):
+                if os.path.isfile(test_log + ".1.gz"):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(os.path.isfile(test_log + ".1.gz"), "Rotated log should be gzipped automatically")
+            self.assertLess(os.path.getsize(test_log), 1048576)
+
+            # 3. SQLCipher batch insert + prepared statement cache + compact() + PQC chain verification
+            vault = SecurePCPQCVault(keys_dir=os.path.join(td, "keys"))
+            db = SecurePCForensicDB(db_path=os.path.join(td, "batch.db"), vault=vault, checkpoint_batch_size=10)
+            batch_evs = [
+                {
+                    "direction": "OUTBOUND", "scope": "PUBLIC", "verdict": "ALLOWED",
+                    "country_cc": "US", "country_label": "US (United States)", "proto": "TCP",
+                    "src_ip": "198.51.100.10", "src_port": 40000 + i, "dst_ip": "203.0.113.40", "dst_port": 443,
+                    "domain": f"api{i}.example.com", "pid": 1234, "service": "app.service", "software": "python3",
+                }
+                for i in range(25)
+            ]
+            ids = db.insert_events_batch(batch_evs)
+            self.assertEqual(len(ids), 25)
+            self.assertEqual(ids[-1] - ids[0], 24)
+            comp = db.compact()
+            self.assertTrue(comp["compacted"])
+            ver = db.verify_chain()
+            self.assertTrue(ver["valid"], ver)
+            self.assertEqual(ver["events_verified"], 25)
+            db.close()
 
 
 if __name__ == "__main__":

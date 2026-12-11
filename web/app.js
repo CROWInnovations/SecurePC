@@ -111,12 +111,20 @@
     access: "accent-cyan", // SECUREPC_ACCESS_ANALYTICS_PATCH_V7
     privesc: "accent-crimson",
     hardening: "",
+    settings: "",
     about: "",
   };
 
   function switchTab(tabName) {
     state.activeTab = tabName;
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      const isSel = b.dataset.tab === tabName;
+      b.classList.toggle("active", isSel);
+      b.setAttribute("aria-selected", String(isSel));
+      if (isSel && typeof b.scrollIntoView === "function") {
+        try { b.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_) {}
+      }
+    });
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${tabName}`));
     $("deckFrame").className = "deck-frame " + (tabAccents[tabName] || "");
     if (tabName === "live") refreshLiveSnapshot();
@@ -130,6 +138,7 @@
     if (tabName === "access") loadAccessTab(false);
     if (tabName === "privesc") loadPrivescTab(false);
     if (tabName === "hardening") loadHardeningTab(false);
+    if (tabName === "settings") loadSettingsTab();
     if (tabName === "about") loadAboutTab();
   }
 
@@ -198,7 +207,7 @@
   $("topShield")?.addEventListener("click", jumpToActiveFirewallAlerts);
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "2.4.2";
+  const BOOT_UI_VERSION = "2.4.3";
   let updateInProgress = false;
   let reloadScheduled = false;
 
@@ -2324,7 +2333,8 @@
         ["sudo securepc ignore <SCOPE> <PROC> <TARGET>", "Mute alert badges (PROC_TARGET, DOMAIN, IP) while keeping firewall & SQLCipher logs."],
         ["sudo securepc unignore <ID_OR_TARGET>", "Remove an alert suppression rule from /etc/securepc/ignore-rules.json."],
         ["sudo securepc ack", "Acknowledge & zero active alert badges (archived history remains viewable)."],
-        ["sudo securepc log-policy <MB> <DAYS> <ROT>", "Configure SecurePC Software Log max size & retention timeframe (default 50MB / 90d)."],
+        ["sudo securepc log-policy <MB> <DAYS> <ROT> [GZIP] [JSONL]", "Configure SecurePC Software Log max size, retention, gzip & optional JSONL mirror (default 50MB / 90d)."],
+        ["sudo securepc log-rotate-now", "Trigger immediate SecurePC software log rollover, gzip compression & SQLCipher WAL compaction."],
         ["sudo securepc reload", "Atomically rebuild and reload firewall rules, browser policies & daemon."],
       ],
     },
@@ -2490,13 +2500,13 @@
     }
   }
 
-  // SecurePC Software Logs & Retention Policy Manager (inside #pane-about)
+  // SecurePC Software Logs & Retention Policy Manager (inside #pane-settings)
   const softLogsState = {
     selectedFile: "securepc-app.log",
     selectedTitle: "Internal App & Daemon Events",
     streams: [],
     lines: [],
-    policy: { max_size_mb: 50, retention_days: 90, max_rotations: 14, compress: true },
+    policy: { max_size_mb: 50, retention_days: 90, max_rotations: 14, compress: true, write_jsonl: false },
   };
 
   function renderSoftLogLines() {
@@ -2517,6 +2527,7 @@
     const days = Number(pol.retention_days || 90);
     const rots = Number(pol.max_rotations || 14);
     const comp = pol.compress !== false;
+    const jsonl = Boolean(pol.write_jsonl);
 
     if ($("abtLogPolBadge")) {
       $("abtLogPolBadge").textContent = `MAX ${maxMb} MB · ${days}-DAY ROLLOVER · ${rots} ARCHIVES`;
@@ -2537,6 +2548,7 @@
     ensureSelectOpt("abtPolDays", days);
     ensureSelectOpt("abtPolRotations", rots);
     if ($("abtPolCompress")) $("abtPolCompress").checked = comp;
+    if ($("abtPolJsonl")) $("abtPolJsonl").checked = jsonl;
 
     const listEl = $("abtSoftLogsList");
     if (!listEl) return;
@@ -2592,7 +2604,8 @@
     const days = $("abtPolDays")?.value || "90";
     const rots = $("abtPolRotations")?.value || "14";
     const comp = $("abtPolCompress")?.checked ? "1" : "0";
-    const r = await apiAction("allow", ["--log-policy", maxMb, days, rots, comp]);
+    const jsonl = $("abtPolJsonl")?.checked ? "1" : "0";
+    const r = await apiAction("allow", ["--log-policy", maxMb, days, rots, comp, jsonl]);
     if (r.ok) {
       await loadAboutSoftwareLogs();
       await refreshAboutTelemetry(false);
@@ -2606,10 +2619,13 @@
     }
   });
 
+  function loadSettingsTab() {
+    loadAboutSoftwareLogs();
+  }
+
   function loadAboutTab() {
     renderAboutSystemMeta(state.status || {});
     refreshAboutTelemetry(false);
-    loadAboutSoftwareLogs();
     if (!aboutCheckedOnce) {
       aboutCheckedOnce = true;
       checkGithubUpdates(true);
@@ -2617,7 +2633,6 @@
   }
   $("btnRefreshAboutMeta")?.addEventListener("click", () => {
     refreshAboutTelemetry(true);
-    loadAboutSoftwareLogs();
   });
 
   async function checkGithubUpdates(silent = false) {

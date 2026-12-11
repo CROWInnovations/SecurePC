@@ -1,6 +1,6 @@
 ![SecurePC Banner](./securepc_banner.jpg)
 
-# SecurePC (`v2.4.2`)
+# SecurePC (`v2.4.3`)
 
 Autonomous Linux endpoint firewall, local network telemetry, multi-engine access topology & privilege analytics, interactive process forensics, SUID/PrivEsc auditing, and self-healing system hardening—secured end-to-end with **NIST FIPS 203 / 204 / 205 & NSA CNSA 2.0** Post-Quantum Cryptography.
 
@@ -46,10 +46,15 @@ Audits SUID/SGID binaries (with batched package verification & GTFOBins detectio
 
 ![SecurePC PrivEsc and SUID Audit Scanner](./assets/console-privesc.png)
 
-### Post-Quantum Telemetry, Storage Footprint & 90-Day Software Logs Manager
-Streamlined **About** deck displaying live SQLCipher database size, forensic archive footprint, initial OS filesystem birth/install timestamp, GitHub SemVer release status, and a built-in **SecurePC Software Logs & Retention Policy** manager (`50 MB` max size default, `90-day` rollover retention default, `14` gzipped archives, 1-click rollover/prune, and live internal app log viewer).
+### Dedicated Settings & High-Efficiency 90-Day Software Logs Manager
+Dedicated **Settings** deck managing SecurePC's internal software log streams (`securepc-app.log`, `blocked-alerts.log`, `non-us-traffic.log`, `outbound-internet.log`, `private-lan.log`, `connections.log`, `deadman-watchdog.log`)—featuring proactive `50 MB` in-daemon size rollover, `90-day` retention, `14` immediately-compressed gzip archives, persistent line-buffered handles reopened on `SIGHUP`, automatic localhost (`127.0.0.1` / `::1`) noise suppression, an optional **JSONL Mirror Files** toggle (`off` by default), 1-click **Rotate & Prune Now** (with SQLCipher WAL compaction), and a full-height live internal log viewer.
 
-![SecurePC About Telemetry and Software Logs Manager](./assets/console-about.png)
+![SecurePC Settings and Software Logs Manager](./assets/console-settings.png)
+
+### Post-Quantum Telemetry, Storage Footprint & Core Defense Architecture
+Streamlined **About** deck displaying live SQLCipher database size, forensic archive footprint, initial OS filesystem birth/install timestamp, GitHub SemVer release comparison & 1-click Polkit updater, and the 6-subsystem Core Defense Architecture matrix.
+
+![SecurePC About Telemetry and Core Defense Architecture](./assets/console-about.png)
 
 ---
 
@@ -58,7 +63,7 @@ Streamlined **About** deck displaying live SQLCipher database size, forensic arc
 - **Multi-Backend Kernel Firewall & Anti-Bypass:** Dual-stack atomic `nftables` (`table inet securepc`) with `iptables`/`ipset` and Solaris `pf` fallback. Default-drop public inbound (`policy drop`), regional IP/domain blocking (China, Russia, Iran, 16 Middle East countries + 239-country FVEY & NATO/EU Ally matrix), outbound Public SSH blocking (`TCP/22` + split-packet DPI), silent anti-QUIC (`UDP/443`) fallback, and DoT/DoQ (`853`) + DoH (`443`) + browser policy enforcement.
 - **Verdict-First NFQUEUE DPI & Domain Whitelisting:** Issues kernel verdicts immediately before `/proc` correlation via a bounded worker pool, with 2 KiB per-flow TCP prefix reassembly defeating segmented `"SSH-"` and TLS ClientHello SNI evasion, plus first-class Domain (`allowlist-domains.txt`) and IP/CIDR (`allowlist-ips.txt`) bypasses.
 - **Isolated Multi-Engine Access Analytics Sidecar:** 5 decoupled micro-engines (`IncrementalIngest`, `LiveSessionProbe`, `TopologyFlowGraph`, `TimelineActivity`, `AttributionMatrix`) tailing SSH, XRDP (`3389`), Physical/BMC Console (`login`/`lightdm`), `su`, and `sudo` activity in `< 3 ms` per query under strict systemd cgroup & `IPAddressDeny=any` isolation.
-- **NIST FIPS 203/204/205 & NSA CNSA 2.0 PQC Vault:** Encrypts forensic logs in `SQLCipher` (`AES-256-CBC + HMAC-SHA512`) wrapped with **Hybrid `X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM`**, hash-chained with **`ML-DSA-87`**, and dual-family co-signed with stateless hash-based **`SLH-DSA-SHA2-256f`** (with automatic `.bak` self-healing and 4-tier cross-distro fallback).
+- **NIST FIPS 203/204/205 & NSA CNSA 2.0 PQC Vault:** Encrypts forensic logs in `SQLCipher` (`AES-256-CBC + HMAC-SHA512`, `0.5s` / `64`-row batched WAL commits, cached prepared statements & incremental auto-vacuum) wrapped with **Hybrid `X448 + ML-KEM-1024 → HKDF-SHA512 → AES-256-GCM`**, hash-chained with **`ML-DSA-87`**, and dual-family co-signed with stateless hash-based **`SLH-DSA-SHA2-256f`** (with lossless SQLite/SQLCipher auto-migration, `.key.bak` shadow redundancy, and 4-tier cross-distro self-healing).
 - **Self-Aware Hardening & Continuous Self-Healing:** Adapts kernel & network rules to active workloads, applies isolated drop-ins (`99-securepc-hardening.conf`) with post-apply health checks & automatic error-correcting rollback, heals drifted Tier-A controls & corrupted drop-ins, and tracks drift in SQLCipher.
 - **Strict Privilege Separation:** Read-only Unix IPC (`0660 root:securepc` with concurrency, path-traversal & SSRF guards), single-use console bootstrap nonces, exact-port CSRF protection, and zero-cache Polkit (`auth_admin`) gating for all privileged actions.
 
@@ -95,7 +100,7 @@ Contributors can enable the automated **pre-commit & pre-push OPSEC sanitization
 
 | Command | Description |
 | :--- | :--- |
-| `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console (supports `#live`, `#access`, `#ignored`, `#whitelist`, `#about`) |
+| `securepc console [--port N]` | Launch the offline `127.0.0.1` Forensic Web Console (supports `#live`, `#access`, `#ignored`, `#whitelist`, `#settings`, `#about`) |
 | `securepc tray` | Start the native GTK3 System Tray Shield |
 | `securepc status` / `doctor` | Show active firewall, monitor & access-engine status or run the 11-point health & PQC vault check |
 | `securepc forensics <PID>` | Run deep `/proc` process forensics & execution graph on a PID |
@@ -115,8 +120,8 @@ Contributors can enable the automated **pre-commit & pre-push OPSEC sanitization
 | `sudo securepc ignore <SCOPE> <PROC> <TARGET>` | Mute repeating alert badges (`PROC_TARGET`, `DOMAIN`, `IP`) while keeping blocks & SQLCipher logs |
 | `sudo securepc unignore <ID_OR_TARGET>` | Remove an alert suppression rule & restore normal unread badges |
 | `sudo securepc ack` | Acknowledge & zero active unread alert queues (history remains accessible) |
-| `sudo securepc log-policy <MB> <DAYS> <ROT>` | Configure SecurePC Software Log max size & rollover retention (default `50 MB` / `90 days`) |
-| `sudo securepc log-rotate-now` | Trigger immediate SecurePC software log rollover & expired archive prune |
+| `sudo securepc log-policy <MB> <DAYS> <ROT> [GZIP] [JSONL]` | Configure SecurePC Software Log max size, retention days, archive count, gzip & optional `.jsonl` mirror (`50 MB` / `90d` default) |
+| `sudo securepc log-rotate-now` | Trigger immediate SecurePC software log rollover, gzip compression, expired archive prune & SQLCipher WAL compaction |
 | `securepc update [--check\|--force]` | Check GitHub SemVer & upgrade in place |
 | `sudo securepc reload` / `uninstall` | Atomically reload firewall/daemon or cleanly uninstall |
 
@@ -146,7 +151,7 @@ Managed policy & retention files in `/etc/securepc/`:
 - `allowlist-domains.txt` — Whitelisted FQDNs & root domains (`Exact + *.domain` NFQUEUE & Non-US bypass).
 - `blocklist-ips.txt` & `blocklist-domains.txt` — Custom permanent kernel IP/CIDR and DPI domain blocks.
 - `ignore-rules.json` — Scoped alert-badge suppression rules (`PROC_TARGET`, `DOMAIN`, `IP`) preserving full enforcement & SQLCipher logging.
-- `log-policy.json` — Internal SecurePC software log size cap, rollover retention days (default `90`), archive count (`14`), and gzip setting, synced to `/etc/logrotate.d/securepc`.
+- `log-policy.json` — Internal SecurePC software log size cap (`50 MB`), rollover retention days (`90`), archive count (`14`), immediate gzip setting (`true`), and optional `.jsonl` mirror flag (`write_jsonl: false`), synced to `/etc/logrotate.d/securepc`.
 
 ---
 

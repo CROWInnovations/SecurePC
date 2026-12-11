@@ -448,10 +448,10 @@ fi
 
 install -d -o root -g "${LOG_GROUP}" -m 0750 "${VAR_LOG_DIR}"
 for lf in \
-    connections.log connections.jsonl \
-    outbound-internet.log outbound-internet.jsonl outbound-summary.txt \
-    private-lan.log private-lan.jsonl private-lan-summary.txt \
-    non-us-traffic.log non-us-traffic.jsonl non-us-summary.txt unread-non-us.log \
+    connections.log \
+    outbound-internet.log outbound-summary.txt \
+    private-lan.log private-lan-summary.txt \
+    non-us-traffic.log non-us-summary.txt unread-non-us.log \
     blocked-alerts.log unread-alerts.log \
     iptables-blocked.log iptables-outbound.log \
     securepc-app.log; do
@@ -513,11 +513,16 @@ except Exception:
     maxsize ${_LR_MAX_MB}M
     maxage ${_LR_RET_DAYS}
     rotate ${_LR_ROT}
-$( [ "${_LR_COMP}" = "1" ] && printf "    compress\n    delaycompress\n" || true )
-    copytruncate
+    nodateext
+$( [ "${_LR_COMP}" = "1" ] && printf "    compress\n" || true )
     missingok
     notifempty
     create 0640 root ${LOG_GROUP}
+    sharedscripts
+    postrotate
+        systemctl kill --kill-who=main -s HUP securepc-monitor.service >/dev/null 2>&1 || pkill -HUP -f securepc-monitor.py >/dev/null 2>&1 || true
+        systemctl kill --kill-who=main -s HUP rsyslog.service >/dev/null 2>&1 || true
+    endscript
 }
 EOF
     chmod 0644 /etc/logrotate.d/securepc
@@ -695,7 +700,7 @@ Type=oneshot
 User=root
 ExecStart=/usr/bin/python3 -I ${DEST_BIN_DIR}/build-ip-lists.py --lists-dir ${DEST_LISTS_DIR}
 ExecStartPost=${DEST_BIN_DIR}/enable-securepc-firewall.sh --quiet
-ExecStartPost=-/bin/systemctl kill -s HUP securepc-monitor.service
+ExecStartPost=-/bin/systemctl kill --kill-who=main -s HUP securepc-monitor.service
 EOF
 
     cat <<EOF > /etc/systemd/system/securepc-geoip-update.timer
