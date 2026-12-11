@@ -235,7 +235,7 @@ def discover_dynamic_host_patterns(repo_root: Path) -> list[tuple[str, re.Patter
                         rules.append(
                             (
                                 f"Host Local LAN /24 Subnet ({ifname})",
-                                re.compile(rb"(?<![0-9.])" + re.escape(pfx24.encode("ascii")) + rb"[0-9]{1,3}\b"),
+                                re.compile(rb"(?<![0-9.])" + re.escape(pfx24.encode("ascii")) + rb"(?!0/(?:8|10|12|16)\b)[0-9]{1,3}\b"),
                             )
                         )
             elif fam == "inet6" and not ip_s.startswith(("::1", "fe80::")):
@@ -381,13 +381,21 @@ def main() -> int:
             if would_strip:
                 violations.append(f"{rel}: contains unstripped PNG ancillary metadata chunks (run with --auto-sanitize)")
 
+        is_binary = b"\x00" in blob[:4096]
+        if is_binary:
+            # Extract contiguous printable ASCII (>= 4 chars) and UTF-16LE (>= 4 chars) strings from binaries/images
+            # so embedded paths/usernames/IPs/tokens are caught without false-positiving on 3-byte zlib IDAT noise.
+            ascii_runs = re.findall(rb"[ -~]{4,}", blob)
+            utf16_runs = [m_u.group(0)[::2] for m_u in re.finditer(rb"(?:[ -~]\x00){4,}", blob)]
+            scan_buf = b"\n".join(ascii_runs + utf16_runs)
+        else:
+            scan_buf = blob
+
         for lbl, rx in all_content_rules:
-            m = rx.search(blob)
+            m = rx.search(scan_buf)
             if m:
-                # Compute 1-based line number for text files without echoing sensitive value to logs if secret
-                line_no = blob[: m.start()].count(b"\n") + 1
-                is_binary = b"\x00" in blob[:4096]
-                loc = f"{rel} (binary offset {m.start()})" if is_binary else f"{rel}:{line_no}"
+                line_no = scan_buf[: m.start()].count(b"\n") + 1
+                loc = f"{rel} (binary string #{line_no})" if is_binary else f"{rel}:{line_no}"
                 violations.append(f"{loc}: blocked by OPSEC rule [{lbl}]")
 
     if args.mode in ("pre-push", "audit"):

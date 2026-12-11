@@ -38,9 +38,12 @@ class TestSecurePCv2(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             vault = SecurePCPQCVault(keys_dir=os.path.join(td, "keys"))
             st = vault.ensure_initialized()
-            self.assertTrue(st["pqc_native"])
-            self.assertIn("ML-KEM-1024", st["kem_algorithm"])
-            self.assertEqual(st["sig_algorithm"], "ML-DSA-87")
+            if st["pqc_native"]:
+                self.assertIn("ML-KEM-1024", st["kem_algorithm"])
+                self.assertEqual(st["sig_algorithm"], "ML-DSA-87")
+            else:
+                self.assertIn("AES-256-GCM", st["kem_algorithm"])
+                self.assertIn(st["sig_algorithm"], ("ML-DSA-87", "Ed448", "Ed25519"))
 
             secret = b"super-secret-32-byte-key-material"
             env = vault.wrap_secret(secret, purpose="unit-test")
@@ -74,11 +77,11 @@ class TestSecurePCv2(unittest.TestCase):
                     "country_cc": "LAN" if i % 2 == 0 else ("CN" if i == 17 else ("DE" if i == 9 else "US")),
                     "country_label": "LAN (Local)" if i % 2 == 0 else "US (United States)",
                     "proto": "TCP",
-                    "src_ip": "192.168.0.195",
+                    "src_ip": "192.168.50.10",
                     "src_port": 45000 + i,
-                    "dst_ip": "192.168.0.27" if i % 2 == 0 else f"140.82.113.{i+1}",
+                    "dst_ip": "192.168.50.20" if i % 2 == 0 else f"198.51.100.{i+1}",
                     "dst_port": 22 if i == 3 else 443,
-                    "domain": "wopr.lan" if i % 2 == 0 else "github.com",
+                    "domain": "srv.corp.example" if i % 2 == 0 else "github.com",
                     "pid": 2000 + i,
                     "service": "unit.service",
                     "software": "python3",
@@ -191,8 +194,8 @@ class TestSecurePCv2(unittest.TestCase):
             db.insert_event({
                 "direction": "OUTBOUND", "scope": "LAN", "verdict": "ALLOWED",
                 "country_cc": "LAN", "country_label": "LAN (Local)", "proto": "TCP",
-                "src_ip": "192.168.0.195", "src_port": 51000, "dst_ip": "192.168.0.27", "dst_port": 22,
-                "domain": "wopr.lan", "pid": os.getpid(), "service": "ssh", "software": "ssh", "binary": "/usr/bin/ssh",
+                "src_ip": "192.168.50.10", "src_port": 51000, "dst_ip": "192.168.50.20", "dst_port": 22,
+                "domain": "srv.corp.example", "pid": os.getpid(), "service": "ssh", "software": "ssh", "binary": "/usr/bin/ssh",
             })
 
             ipc = SecurePCIPCServer(
@@ -267,8 +270,14 @@ class TestSecurePCv2(unittest.TestCase):
             # 1. Dual-Family CNSA 2.0 PQC (ML-KEM-1024 + X448, ML-DSA-87 + SLH-DSA-SHA2-256f) & .bak self-healing
             vault = SecurePCPQCVault(os.path.join(td, "keys"))
             st = vault.ensure_initialized()
-            self.assertTrue(st["cnsa_2_0_compliant"])
-            self.assertIn("ML-KEM-1024", st["kem_algorithm"])
+            if st["pqc_native"]:
+                self.assertTrue(st["cnsa_2_0_compliant"])
+                self.assertIn("ML-KEM-1024", st["kem_algorithm"])
+            else:
+                self.assertIn(
+                    st["pqc_tier"],
+                    ("CNSA-2.0-OPENSSL", "CNSA-2.0-OQS", "CLASSICAL-CNSA-1.0-FALLBACK"),
+                )
             self.assertTrue(st["dek_backup_present"])
             dek_before = vault.get_db_dek()
             with open(vault.dek_envelope_path, "w", encoding="utf-8") as fh:
@@ -438,7 +447,7 @@ class TestSecurePCv2(unittest.TestCase):
             ipc._enable_twin_loop = False
             ipc.start()
             # Direct dispatch test simulating non-root caller_uid=1000 SSRF attempts
-            for bad_ip, bad_port in (("127.0.0.1", "443"), ("192.168.0.1", "443"), ("169.254.169.254", "443"), ("1.1.1.1", "22")):
+            for bad_ip, bad_port in (("127.0.0.1", "443"), ("192.168.50.1", "443"), ("169.254.169.254", "443"), ("1.1.1.1", "22")):
                 r_ssrf = ipc._dispatch("cert", {"ip": bad_ip, "port": bad_port}, caller_uid=1000)
                 self.assertFalse(r_ssrf.get("ok"), f"Non-root cert SSRF must be blocked for {bad_ip}:{bad_port}")
 
@@ -704,6 +713,157 @@ class TestSecurePCv2(unittest.TestCase):
             clean_png, stripped = hk_mod.strip_png_ancillary_chunks(dirty_png)
             self.assertTrue(stripped)
             self.assertNotIn(b"SensitiveHostMetadata", clean_png)
+
+    def test_10_cross_distro_pqc_vault_and_sqlcipher_self_healing(self) -> None:
+        import shutil
+        import sqlite3
+        import securepc_db as sdb
+        import securepc_remediate as sr
+
+        with tempfile.TemporaryDirectory(prefix="spc_test_heal_") as td:
+            keys_dir = os.path.join(td, "keys")
+            vault = SecurePCPQCVault(keys_dir=keys_dir)
+            vault.ensure_initialized()
+
+            # Scenario A: Plaintext SQLite3 events.db (with WAL frames & signed checkpoints) -> automatic SQLCipher encryption
+            plain_db_path = os.path.join(td, "events_plain.db")
+            orig_probe = sdb._SQLCIPHER_PROBED
+            orig_cache = sdb._SQLCIPHER_LIB_CACHE
+            try:
+                sdb._SQLCIPHER_PROBED = True
+                sdb._SQLCIPHER_LIB_CACHE = None
+                fb_db = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                self.assertEqual(fb_db.backend, "sqlite3-fallback-mldsa-chained")
+                for i in range(12):
+                    fb_db.insert_event({
+                        "direction": "OUTBOUND",
+                        "scope": "PUBLIC",
+                        "verdict": "ALLOWED",
+                        "country_cc": "US",
+                        "proto": "TCP",
+                        "src_ip": "192.168.50.10",
+                        "src_port": 52000 + i,
+                        "dst_ip": "198.51.100.42",
+                        "dst_port": 443,
+                        "domain": f"node{i}.corp.example",
+                        "pid": 300 + i,
+                        "binary": "/usr/bin/python3",
+                    })
+                fb_db.seal_checkpoint(force=True)
+                fb_db.close()
+            finally:
+                sdb._SQLCIPHER_PROBED = orig_probe
+                sdb._SQLCIPHER_LIB_CACHE = orig_cache
+
+            with open(plain_db_path, "rb") as fh:
+                self.assertEqual(fh.read(16), b"SQLite format 3\x00")
+
+            lib_sc = sdb._find_sqlcipher_library(refresh=True)
+            if lib_sc:
+                mig_db = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                self.assertEqual(mig_db.backend, "sqlcipher-aes256-hmac-sha512")
+                ver_mig = mig_db.verify_chain()
+                self.assertTrue(ver_mig["valid"], ver_mig)
+                self.assertEqual(ver_mig["events_verified"], 12)
+                mig_db.close()
+                with open(plain_db_path, "rb") as fh:
+                    self.assertNotEqual(fh.read(16), b"SQLite format 3\x00")
+
+                # Scenario B: Legacy SQLCipher v3 (1K page + HMAC_SHA1) -> auto-upgraded to canonical 4K HMAC_SHA512
+                v3_db_path = os.path.join(td, "events_v3.db")
+                v3_pragmas = (
+                    "PRAGMA cipher_page_size = 1024;\n"
+                    "PRAGMA cipher_hmac_algorithm = HMAC_SHA1;\n"
+                    "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA1;\n"
+                )
+                dek_hex = vault.get_db_dek().hex()
+                v3_conn = sdb.SQLCipherConnection(lib_sc, v3_db_path, dek_hex, cipher_pragmas=v3_pragmas, enable_wal=False)
+                v3_conn.exec_script(sdb.SCHEMA_SQL)
+                v3_conn.close()
+                upg_db = SecurePCForensicDB(db_path=v3_db_path, vault=vault)
+                self.assertEqual(upg_db.backend, "sqlcipher-aes256-hmac-sha512")
+                self.assertTrue(any(e["action"] == "upgraded_legacy_sqlcipher_profile" for e in upg_db.self_heal_events))
+                upg_db.close()
+
+                # Scenario C: Keypair corruption (.key truncated + .pub deleted) -> recovered from .key.bak & .pub regenerated
+                target_priv = vault.kem_x448_priv_path if os.path.isfile(vault.kem_x448_priv_path) else vault.kem_cl_priv_path
+                target_pub = vault.kem_x448_pub_path if os.path.isfile(vault.kem_x448_pub_path) else vault.kem_cl_pub_path
+                with open(target_priv, "wb") as fh:
+                    fh.write(b"TRUNCATED_CORRUPT_PEM")
+                os.unlink(target_pub)
+                v_actions = vault.heal_vault()
+                self.assertTrue(os.path.isfile(target_pub))
+                self.assertGreaterEqual(len(v_actions), 2)
+                self.assertEqual(len(vault.get_db_dek()), 32)
+
+                # Scenario D: Signing key rotation -> AEAD DEK preservation + broken chain detection + explicit heal re-anchor
+                for p_rm in (vault.sig_priv_path, vault.sig_priv_path + ".bak", vault.sig_pub_path):
+                    if os.path.exists(p_rm):
+                        os.unlink(p_rm)
+                vault._sig_priv = None
+                vault.heal_vault()
+                # DEK was preserved via KEM+AES-256-GCM AEAD, so encrypted DB still opens!
+                rot_db = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                # Tamper/key-mismatch detector MUST flag old checkpoints before explicit heal
+                self.assertFalse(rot_db.verify_chain()["valid"])
+                rot_db.close()
+
+                mgr = sr.HardeningRemediationManager(
+                    vault=vault,
+                    state_dir=os.path.join(td, "hstate"),
+                    sysctl_dropin=os.path.join(td, "99-sysctl.conf"),
+                    sshd_dropin=os.path.join(td, "99-sshd.conf"),
+                    db_path=plain_db_path,
+                    run_dir=os.path.join(td, "run"),
+                )
+                heal_rep = mgr.run_self_heal(check_firewall=False, heal_audit_chain=True, standalone_db_heal=True)
+                self.assertTrue(heal_rep["ok"], heal_rep)
+                reopened = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                ver_healed = reopened.verify_chain()
+                self.assertTrue(ver_healed["valid"], ver_healed)
+                self.assertEqual(ver_healed["events_verified"], 12)
+                reopened.close()
+
+                # Scenario E: Interrupted rekey (.prev holds actual DB DEK while primary envelope has uncommitted key)
+                shutil.copy2(vault.dek_envelope_path, vault.dek_envelope_path + ".prev")
+                vault.generate_and_store_new_dek()  # Mismatched primary + .bak!
+                rec_dek_db = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                self.assertTrue(rec_dek_db.verify_chain()["valid"])
+                self.assertEqual(rec_dek_db.get_summary_counts()["total_events"], 12)
+                rec_dek_db.close()
+
+                # Scenario F: Completely corrupted garbage DB file -> quarantined & fresh encrypted DB initialized
+                corrupt_db_path = os.path.join(td, "events_corrupt.db")
+                with open(corrupt_db_path, "wb") as fh:
+                    fh.write(os.urandom(8192))
+                fresh_db = SecurePCForensicDB(db_path=corrupt_db_path, vault=vault)
+                self.assertTrue(fresh_db.verify_chain()["valid"])
+                self.assertTrue(os.path.isdir(os.path.join(td, "quarantine")))
+                fresh_db.close()
+
+                # Scenario G: Degraded live IPC server (started with db=None) -> hot-recovered via hardening_heal IPC
+                live_holder = {"db": None}
+
+                def _recover_cb():
+                    if live_holder["db"] is None:
+                        live_holder["db"] = SecurePCForensicDB(db_path=plain_db_path, vault=vault, checkpoint_batch_size=5)
+                    return live_holder["db"]
+
+                ipc = SecurePCIPCServer(
+                    sock_path=os.path.join(td, "heal_control.sock"),
+                    db=None,
+                    vault=vault,
+                    lists_dir=os.path.join(REPO_ROOT, "lists"),
+                    conf_dir=os.path.join(REPO_ROOT, "etc"),
+                    db_recover_callback=_recover_cb,
+                )
+                ipc._remediate_mgr = mgr
+                r_heal = ipc._dispatch("hardening_heal", {}, caller_uid=0)
+                self.assertTrue(r_heal["ok"], r_heal)
+                r_ver = ipc._dispatch("db_verify", {}, caller_uid=1000)
+                self.assertTrue(r_ver["ok"] and r_ver["data"]["valid"], r_ver)
+                if live_holder["db"] is not None:
+                    live_holder["db"].close()
 
 
 if __name__ == "__main__":

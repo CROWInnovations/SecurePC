@@ -66,9 +66,9 @@ def _out(ok: bool, message: str = "", **extra) -> int:
     return 0 if ok else 1
 
 
-def _ipc_root_call(op: str, params: dict | None = None) -> dict:
+def _ipc_root_call(op: str, params: dict | None = None, timeout: float = 15.0) -> dict:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(15.0)
+    s.settimeout(timeout)
     try:
         s.connect(SOCK_PATH)
         s.sendall((json.dumps({"op": op, "params": params or {}}) + "\n").encode("utf-8"))
@@ -813,11 +813,99 @@ def main() -> int:
         return _out(False, d.get("error", "Hardening rollback failed"), data=d)
 
     if action == "harden-heal":
+        import grp
+        import time
         from securepc_remediate import HardeningRemediationManager
-        mgr = HardeningRemediationManager()
-        d = mgr.run_self_heal(check_firewall=True)
-        _ipc_root_call("hardening_scan", {"refresh": True})
-        return _out(bool(d.get("ok")), f"Self-healing verified {len(d.get('checks_verified', []))} subsystem(s) and repaired {d.get('healed_count', 0)} item(s).", data=d)
+
+        def _restart_monitor_cross_distro() -> str:
+            """Restart or spawn securepc-monitor across systemd, OpenRC, SysVinit, or container Linux systems."""
+            run_dir = os.path.dirname(SOCK_PATH)
+            os.makedirs(run_dir, mode=0o750, exist_ok=True)
+            try:
+                os.chown(run_dir, 0, grp.getgrnam("securepc").gr_gid)
+            except Exception:
+                pass
+            os.chmod(run_dir, 0o750)
+
+            restarted_via = ""
+            if shutil.which("systemctl") and os.path.isdir("/run/systemd/system"):
+                cp = subprocess.run(["systemctl", "restart", "securepc-monitor.service"], capture_output=True, text=True, timeout=30)
+                if cp.returncode == 0:
+                    restarted_via = "systemd"
+            if not restarted_via and shutil.which("rc-service"):
+                cp = subprocess.run(["rc-service", "securepc-monitor", "restart"], capture_output=True, text=True, timeout=20)
+                if cp.returncode == 0:
+                    restarted_via = "openrc"
+            if not restarted_via and shutil.which("service") and os.path.isfile("/etc/init.d/securepc-monitor"):
+                cp = subprocess.run(["service", "securepc-monitor", "restart"], capture_output=True, text=True, timeout=20)
+                if cp.returncode == 0:
+                    restarted_via = "sysvinit"
+            if not restarted_via:
+                mon_py = os.path.join(SCRIPT_DIR, "securepc-monitor.py")
+                if os.path.isfile(mon_py):
+                    if shutil.which("pkill"):
+                        subprocess.run(["pkill", "-f", mon_py], capture_output=True, timeout=5)
+                        time.sleep(0.3)
+                    subprocess.Popen(
+                        [sys.executable, "-I", "-u", mon_py],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        start_new_session=True,
+                    )
+                    restarted_via = "direct-daemon"
+
+            for _ in range(225):
+                if os.path.exists(SOCK_PATH):
+                    probe_r = _ipc_root_call("ping", timeout=1.5)
+                    if probe_r.get("ok"):
+                        break
+                time.sleep(0.2)
+            try:
+                os.chown(run_dir, 0, grp.getgrnam("securepc").gr_gid)
+                os.chmod(run_dir, 0o750)
+            except Exception:
+                pass
+            return restarted_via or "unknown"
+
+        # 1. Try delegating directly to the live securepc-monitor daemon via root IPC
+        ipc_heal = _ipc_root_call("hardening_heal", timeout=120.0)
+        d = ipc_heal.get("data") if (ipc_heal.get("ok") and isinstance(ipc_heal.get("data"), dict)) else None
+        ver_check = _ipc_root_call("db_verify", timeout=60.0) if d is not None else {"ok": False}
+
+        # 2. Fallback: if daemon socket was down or running a degraded pre-upgrade instance, heal standalone & restart daemon
+        if d is None or not (ver_check.get("ok") and ver_check.get("data", {}).get("valid")):
+            mgr = HardeningRemediationManager()
+            d = mgr.run_self_heal(check_firewall=True, heal_audit_chain=True, standalone_db_heal=True)
+            via_init = _restart_monitor_cross_distro()
+            d.setdefault("actions", []).append({
+                "component": "monitor_daemon",
+                "action": f"restarted_via_{via_init}",
+                "target": "securepc-monitor",
+                "detail": "Restarted monitor daemon to attach healed PQC Vault & SQLCipher forensic database",
+                "ok": True,
+            })
+            d["healed_count"] = sum(1 for a in d.get("actions", []) if a.get("ok"))
+            ver_after = _ipc_root_call("db_verify", timeout=60.0)
+            if not (ver_after.get("ok") and ver_after.get("data", {}).get("valid")):
+                d["ok"] = False
+                d.setdefault("actions", []).append({
+                    "component": "forensic_db",
+                    "action": "post_restart_verify_failed",
+                    "target": SOCK_PATH,
+                    "error": str(ver_after.get("error") or ver_after),
+                    "ok": False,
+                })
+            else:
+                d["ok"] = all(a.get("ok", True) for a in d.get("actions", []))
+
+        _ipc_root_call("hardening_scan", {"refresh": True}, timeout=25.0)
+        return _out(
+            bool(d.get("ok")),
+            f"Self-healing verified {len(d.get('checks_verified', []))} subsystem(s) and repaired {d.get('healed_count', 0)} item(s).",
+            data=d,
+        )
 
     if action == "harden-baseline":
         from securepc_hardening import run_hardening_audit

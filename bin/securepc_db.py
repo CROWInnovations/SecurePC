@@ -18,18 +18,23 @@ import csv
 import ctypes
 import ctypes.util
 import datetime
+import grp
 import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from typing import Any, Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from securepc_pqc_crypto import SecurePCPQCVault, _canonical_json, sha512_hex
+from securepc_pqc_crypto import SecurePCPQCVault, _canonical_json, _write_json_with_backup, sha512_hex
 
 
 DEFAULT_DB_PATH = "/var/log/securepc/events.db"
@@ -48,15 +53,69 @@ SQLITE_OPEN_FULLMUTEX = 0x00010000
 SQLITE_TRANSIENT = ctypes.c_void_p(-1)
 
 
-def _find_sqlcipher_library() -> Optional[str]:  # SECUREPC_FULL_AUDIT_PATCH_V13
+_SQLCIPHER_LIB_CACHE: Optional[str] = None
+_SQLCIPHER_PROBED: bool = False
+
+CANONICAL_CIPHER_PRAGMAS = (
+    "PRAGMA cipher_page_size = 4096;\n"
+    "PRAGMA cipher_hmac_algorithm = HMAC_SHA512;\n"
+    "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;\n"
+)
+
+LEGACY_CIPHER_PROFILES: tuple[tuple[str, str], ...] = (
+    ("sqlcipher4-default", "PRAGMA cipher_compatibility = 4;\n"),
+    ("sqlcipher-lib-default", ""),
+    ("sqlcipher3-compat", "PRAGMA cipher_compatibility = 3;\n"),
+    (
+        "sqlcipher3-1k-sha1",
+        "PRAGMA cipher_page_size = 1024;\n"
+        "PRAGMA cipher_hmac_algorithm = HMAC_SHA1;\n"
+        "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA1;\n",
+    ),
+    (
+        "sqlcipher-4k-sha256",
+        "PRAGMA cipher_page_size = 4096;\n"
+        "PRAGMA cipher_hmac_algorithm = HMAC_SHA256;\n"
+        "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA256;\n",
+    ),
+)
+
+
+def _probe_valid_sqlcipher_so(candidate: str) -> bool:
+    """Verify candidate shared library matches host ELF class/ABI and exports SQLCipher/SQLite C symbols."""
+    if not candidate:
+        return False
+    try:
+        lib = ctypes.CDLL(candidate)
+        return hasattr(lib, "sqlite3_open_v2") and hasattr(lib, "sqlite3_exec")
+    except OSError:
+        return False
+
+
+def _find_sqlcipher_library(refresh: bool = False) -> Optional[str]:  # SECUREPC_FULL_AUDIT_PATCH_V13
+    global _SQLCIPHER_LIB_CACHE, _SQLCIPHER_PROBED
+    if _SQLCIPHER_PROBED and not refresh:
+        return _SQLCIPHER_LIB_CACHE
+
     import glob as _glob
-    candidates = [
-        "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.2",
-        "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.1",
-        "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.0",
-        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.2",
-        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.1",
-        "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.0",
+    import platform
+
+    arch = platform.machine().lower()
+    candidates: list[str] = []
+    if arch in ("x86_64", "amd64"):
+        candidates.extend([
+            "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.2",
+            "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.1",
+            "/usr/lib/x86_64-linux-gnu/libsqlcipher.so.0",
+        ])
+    elif arch in ("aarch64", "arm64"):
+        candidates.extend([
+            "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.2",
+            "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.1",
+            "/usr/lib/aarch64-linux-gnu/libsqlcipher.so.0",
+        ])
+
+    for fixed in (
         "/usr/lib64/libsqlcipher.so.2",
         "/usr/lib64/libsqlcipher.so.1",
         "/usr/lib64/libsqlcipher.so.0",
@@ -65,29 +124,74 @@ def _find_sqlcipher_library() -> Optional[str]:  # SECUREPC_FULL_AUDIT_PATCH_V13
         "/usr/lib/libsqlcipher.so.1",
         "/usr/lib/libsqlcipher.so.0",
         "/usr/lib/libsqlcipher.so",
-    ]
+        "/lib64/libsqlcipher.so.2",
+        "/lib64/libsqlcipher.so.1",
+        "/lib64/libsqlcipher.so.0",
+        "/lib/libsqlcipher.so.2",
+        "/lib/libsqlcipher.so.1",
+        "/lib/libsqlcipher.so.0",
+    ):
+        if fixed not in candidates:
+            candidates.append(fixed)
+
     for pat in (
         "/usr/lib/*-linux-*/libsqlcipher.so*",
+        "/lib/*-linux-*/libsqlcipher.so*",
         "/usr/lib64/libsqlcipher.so*",
         "/usr/lib/libsqlcipher.so*",
+        "/lib64/libsqlcipher.so*",
+        "/lib/libsqlcipher.so*",
         "/usr/local/lib*/libsqlcipher.so*",
     ):
         for hit in sorted(_glob.glob(pat), reverse=True):
             if hit not in candidates:
                 candidates.append(hit)
-    for path in candidates:
-        if os.path.isfile(path):
-            return path
+
+    # Query ldconfig cache for non-FHS distributions (openSUSE, Gentoo, custom /etc/ld.so.conf.d)
+    for ldc in (shutil.which("ldconfig"), "/sbin/ldconfig", "/usr/sbin/ldconfig"):
+        if ldc and os.path.isfile(ldc):
+            try:
+                cp = subprocess.run([ldc, "-p"], capture_output=True, text=True, timeout=3.0, check=False)
+                for ln in (cp.stdout or "").splitlines():
+                    if "libsqlcipher.so" in ln and "=>" in ln:
+                        p_ld = ln.split("=>", 1)[1].strip()
+                        if p_ld and p_ld not in candidates:
+                            candidates.append(p_ld)
+                break
+            except Exception:
+                pass
+
     found = ctypes.util.find_library("sqlcipher")
-    if found:
-        return found
+    if found and found not in candidates:
+        candidates.append(found)
+    for soname in ("libsqlcipher.so.2", "libsqlcipher.so.1", "libsqlcipher.so.0", "libsqlcipher.so"):
+        if soname not in candidates:
+            candidates.append(soname)
+
+    for path in candidates:
+        if (os.path.sep in path and not os.path.isfile(path)):
+            continue
+        if _probe_valid_sqlcipher_so(path):
+            _SQLCIPHER_LIB_CACHE = path
+            _SQLCIPHER_PROBED = True
+            return path
+
+    _SQLCIPHER_LIB_CACHE = None
+    _SQLCIPHER_PROBED = True
     return None
 
 
 class SQLCipherConnection:
     """Minimal, memory-safe ctypes wrapper around libsqlcipher (AES-256 + HMAC-SHA512)."""
 
-    def __init__(self, lib_path: str, db_path: str, key_hex: str):
+    def __init__(
+        self,
+        lib_path: str,
+        db_path: str,
+        key_hex: str,
+        cipher_pragmas: Optional[str] = None,
+        enable_wal: bool = True,
+    ):
         self._lib = ctypes.CDLL(lib_path)
         self._setup_prototypes()
         self._db = ctypes.c_void_p()
@@ -96,21 +200,26 @@ class SQLCipherConnection:
         if rc != SQLITE_OK or not self._db:
             err = self._errmsg()
             raise RuntimeError(f"sqlite3_open_v2 failed ({rc}): {err}")
-        self._lib.sqlite3_busy_timeout(self._db, 5000)
+        try:
+            self._lib.sqlite3_busy_timeout(self._db, 5000)
 
-        # Raw 256-bit key (64 hex chars) bypasses PBKDF2 passphrase derivation since DEK is already CSPRNG + PQC-wrapped
-        key_pragma = f"PRAGMA key = \"x'{key_hex}'\";"
-        self.exec_script(key_pragma)
-        self.exec_script(
-            "PRAGMA cipher_page_size = 4096;\n"
-            "PRAGMA cipher_hmac_algorithm = HMAC_SHA512;\n"
-            "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;\n"
-            "PRAGMA journal_mode = WAL;\n"
-            "PRAGMA synchronous = NORMAL;\n"
-            "PRAGMA temp_store = MEMORY;\n"
-        )
-        # Validate key immediately by reading sqlite_master
-        self.query("SELECT count(*) FROM sqlite_master")
+            # Raw 256-bit key (64 hex chars) bypasses PBKDF2 passphrase derivation since DEK is already CSPRNG + PQC-wrapped
+            key_pragma = f"PRAGMA key = \"x'{key_hex}'\";"
+            self.exec_script(key_pragma)
+            eff_pragmas = CANONICAL_CIPHER_PRAGMAS if cipher_pragmas is None else cipher_pragmas
+            if eff_pragmas:
+                self.exec_script(eff_pragmas)
+            if enable_wal:
+                self.exec_script(
+                    "PRAGMA journal_mode = WAL;\n"
+                    "PRAGMA synchronous = NORMAL;\n"
+                    "PRAGMA temp_store = MEMORY;\n"
+                )
+            # Validate key immediately by reading sqlite_master
+            self.query("SELECT count(*) FROM sqlite_master")
+        except Exception:
+            self.close()
+            raise
 
     def _setup_prototypes(self) -> None:
         L = self._lib
@@ -418,23 +527,376 @@ class SecurePCForensicDB:
         self._last_cp_time = time.time()
         self._last_prune_time = time.time()
         self._summary_cache: Optional[tuple[float, dict[str, Any]]] = None
+        self.self_heal_events: list[dict[str, Any]] = []
         self._open()
+
+    def _record_heal(self, action: str, detail: str, target: Optional[str] = None) -> None:
+        ev = {
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "component": "forensic_db",
+            "action": action,
+            "target": target or self.db_path,
+            "detail": detail,
+            "ok": True,
+        }
+        self.self_heal_events.append(ev)
+        sys.stderr.write(f"[SecurePC] Self-Heal ({action}): {detail}\n")
+
+    @staticmethod
+    def _is_plaintext_sqlite_file(path: str) -> bool:
+        if not os.path.isfile(path):
+            return False
+        try:
+            if os.path.getsize(path) < 16:
+                return False
+            with open(path, "rb") as fh:
+                return fh.read(16) == b"SQLite format 3\x00"
+        except OSError:
+            return False
+
+    def _quarantine_db_file(self, path: str, tag: str) -> str:
+        if not os.path.isfile(path):
+            return ""
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        qdir = os.path.join(parent, "quarantine")
+        os.makedirs(qdir, mode=0o700, exist_ok=True)
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        qpath = os.path.join(qdir, f"{os.path.basename(path)}.{ts}.{tag}")
+        shutil.move(path, qpath)
+        try:
+            os.chmod(qpath, 0o600)
+        except OSError:
+            pass
+        return qpath
+
+    def _apply_db_permissions(self) -> None:
+        try:
+            os.chmod(self.db_path, 0o640)
+            if os.geteuid() == 0:
+                try:
+                    gid = grp.getgrnam("securepc").gr_gid
+                    os.chown(self.db_path, 0, gid)
+                except KeyError:
+                    os.chown(self.db_path, 0, 0)
+        except OSError:
+            pass
+
+    def _migrate_plaintext_to_sqlcipher(self, sqlcipher_lib: str, key_hex: str) -> int:
+        """Atomically encrypt a plaintext SQLite3 forensic DB into canonical 4K HMAC-SHA512 SQLCipher format."""
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        # Flush any uncommitted plaintext WAL frames before reading
+        src_ev_cnt = 0
+        src_cp_cnt = 0
+        src_tables: set[str] = set()
+        sconn = sqlite3.connect(self.db_path, timeout=10.0)
+        try:
+            try:
+                sconn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except Exception:
+                pass
+            src_tables = {
+                str(r[0]) for r in sconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "events" in src_tables:
+                src_ev_cnt = int(sconn.execute("SELECT count(*) FROM events").fetchone()[0])
+            if "audit_checkpoints" in src_tables:
+                src_cp_cnt = int(sconn.execute("SELECT count(*) FROM audit_checkpoints").fetchone()[0])
+        finally:
+            sconn.close()
+
+        tmp_dir = tempfile.mkdtemp(prefix=".spc_sqlcipher_mig_", dir=parent)
+        os.chmod(tmp_dir, 0o700)
+        tmp_enc = os.path.join(tmp_dir, "events.encrypted.db")
+        esc_enc = tmp_enc.replace("'", "''")
+        try:
+            exported_via_c = False
+            try:
+                raw_lib = ctypes.CDLL(sqlcipher_lib)
+                mig_sc = SQLCipherConnection.__new__(SQLCipherConnection)
+                mig_sc._lib = raw_lib
+                mig_sc._setup_prototypes()
+                mig_sc._db = ctypes.c_void_p()
+                flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+                rc = raw_lib.sqlite3_open_v2(self.db_path.encode("utf-8"), ctypes.byref(mig_sc._db), flags, None)
+                if rc != SQLITE_OK or not mig_sc._db:
+                    raise RuntimeError(f"sqlite3_open_v2 failed ({rc})")
+                try:
+                    raw_lib.sqlite3_busy_timeout(mig_sc._db, 10000)
+                    mig_sc.exec_script("PRAGMA key = '';")
+                    mig_sc.exec_script(f"ATTACH DATABASE '{esc_enc}' AS encrypted KEY \"x'{key_hex}'\";")
+                    mig_sc.exec_script(
+                        "PRAGMA encrypted.cipher_page_size = 4096;\n"
+                        "PRAGMA encrypted.cipher_hmac_algorithm = HMAC_SHA512;\n"
+                        "PRAGMA encrypted.cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;\n"
+                        "SELECT sqlcipher_export('encrypted');\n"
+                        "DETACH DATABASE encrypted;\n"
+                    )
+                    exported_via_c = True
+                finally:
+                    mig_sc.close()
+            except Exception:
+                if os.path.exists(tmp_enc):
+                    os.unlink(tmp_enc)
+                exported_via_c = False
+
+            if not exported_via_c:
+                # Fallback streaming batch migration if distro libsqlcipher disables sqlcipher_export
+                dst_sc = SQLCipherConnection(sqlcipher_lib, tmp_enc, key_hex, enable_wal=False)
+                src_c = sqlite3.connect(self.db_path, timeout=10.0)
+                try:
+                    dst_sc.exec_script(SCHEMA_SQL)
+                    for tbl in ("events", "audit_checkpoints", "temp_rules", "hardening_snapshots"):
+                        if tbl not in src_tables:
+                            continue
+                        cur = src_c.execute(f"SELECT * FROM {tbl} ORDER BY id ASC")
+                        cols = [d[0] for d in cur.description]
+                        ph = ",".join(["?"] * len(cols))
+                        ins_sql = f"INSERT INTO {tbl} ({','.join(cols)}) VALUES ({ph})"
+                        while True:
+                            batch = cur.fetchmany(1500)
+                            if not batch:
+                                break
+                            dst_sc.exec_script("BEGIN IMMEDIATE;")
+                            try:
+                                for row in batch:
+                                    dst_sc.execute(ins_sql, tuple(row))
+                                dst_sc.exec_script("COMMIT;")
+                            except Exception:
+                                try:
+                                    dst_sc.exec_script("ROLLBACK;")
+                                except Exception:
+                                    pass
+                                raise
+                finally:
+                    src_c.close()
+                    dst_sc.close()
+
+            # Verify newly encrypted DB opens cleanly and row counts match 100% before atomic swap
+            ver_sc = SQLCipherConnection(sqlcipher_lib, tmp_enc, key_hex, enable_wal=False)
+            try:
+                ver_tables = {
+                    str(r["name"]) for r in ver_sc.query("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                if "events" in src_tables:
+                    got_ev = int(ver_sc.query("SELECT count(*) AS c FROM events")[0]["c"]) if "events" in ver_tables else -1
+                    if got_ev != src_ev_cnt:
+                        raise RuntimeError(f"Migration event count mismatch ({got_ev} != {src_ev_cnt})")
+                if "audit_checkpoints" in src_tables:
+                    got_cp = int(ver_sc.query("SELECT count(*) AS c FROM audit_checkpoints")[0]["c"]) if "audit_checkpoints" in ver_tables else -1
+                    if got_cp != src_cp_cnt:
+                        raise RuntimeError(f"Migration checkpoint count mismatch ({got_cp} != {src_cp_cnt})")
+            finally:
+                ver_sc.close()
+
+            for sidecar in (tmp_enc + "-wal", tmp_enc + "-shm", self.db_path + "-wal", self.db_path + "-shm"):
+                if os.path.exists(sidecar):
+                    try:
+                        os.unlink(sidecar)
+                    except OSError:
+                        pass
+            os.replace(tmp_enc, self.db_path)
+            self._apply_db_permissions()
+            return src_ev_cnt
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def _migrate_legacy_sqlcipher_profile(self, sqlcipher_lib: str, key_hex: str, legacy_pragmas: str) -> int:
+        """Upgrade a SQLCipher 3 / non-canonical encrypted DB into canonical 4K HMAC-SHA512 format."""
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        tmp_dir = tempfile.mkdtemp(prefix=".spc_sqlcipher_upg_", dir=parent)
+        os.chmod(tmp_dir, 0o700)
+        tmp_enc = os.path.join(tmp_dir, "events.canonical.db")
+        esc_enc = tmp_enc.replace("'", "''")
+        try:
+            src_sc = SQLCipherConnection(sqlcipher_lib, self.db_path, key_hex, cipher_pragmas=legacy_pragmas, enable_wal=False)
+            try:
+                tables = {str(r["name"]) for r in src_sc.query("SELECT name FROM sqlite_master WHERE type='table'")}
+                ev_cnt = int(src_sc.query("SELECT count(*) AS c FROM events")[0]["c"]) if "events" in tables else 0
+                src_sc.exec_script(f"ATTACH DATABASE '{esc_enc}' AS encrypted KEY \"x'{key_hex}'\";")
+                src_sc.exec_script(
+                    "PRAGMA encrypted.cipher_page_size = 4096;\n"
+                    "PRAGMA encrypted.cipher_hmac_algorithm = HMAC_SHA512;\n"
+                    "PRAGMA encrypted.cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;\n"
+                    "SELECT sqlcipher_export('encrypted');\n"
+                    "DETACH DATABASE encrypted;\n"
+                )
+            finally:
+                src_sc.close()
+
+            ver_sc = SQLCipherConnection(sqlcipher_lib, tmp_enc, key_hex, enable_wal=False)
+            try:
+                if ev_cnt > 0:
+                    got = int(ver_sc.query("SELECT count(*) AS c FROM events")[0]["c"])
+                    if got != ev_cnt:
+                        raise RuntimeError(f"Canonical SQLCipher upgrade row mismatch ({got} != {ev_cnt})")
+            finally:
+                ver_sc.close()
+
+            for sidecar in (tmp_enc + "-wal", tmp_enc + "-shm", self.db_path + "-wal", self.db_path + "-shm"):
+                if os.path.exists(sidecar):
+                    try:
+                        os.unlink(sidecar)
+                    except OSError:
+                        pass
+            os.replace(tmp_enc, self.db_path)
+            self._apply_db_permissions()
+            return ev_cnt
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def _try_alternate_dek_recovery(self, sqlcipher_lib: str) -> Optional[SQLCipherConnection]:
+        """Check .bak / .prev / .pending DEK envelopes in case power loss interrupted a prior rekey."""
+        for suffix in (".bak", ".prev", ".pending"):
+            cand_path = self.vault.dek_envelope_path + suffix
+            if not os.path.isfile(cand_path):
+                continue
+            try:
+                with open(cand_path, "r", encoding="utf-8") as fh:
+                    cand_env = json.load(fh)
+                cand_dek = self.vault.unwrap_secret(cand_env, expected_purpose="SecurePC-DB-DEK-v2", verify_signature=False)
+                if len(cand_dek) != 32:
+                    continue
+                conn = SQLCipherConnection(sqlcipher_lib, self.db_path, cand_dek.hex())
+                # Candidate DEK unlocked events.db! Promote & re-sign into canonical primary + .bak
+                rewrapped = self.vault.wrap_secret(cand_dek, purpose="SecurePC-DB-DEK-v2")
+                _write_json_with_backup(self.vault.dek_envelope_path, rewrapped, mode=0o600)
+                for cleanup_sfx in (".prev", ".pending"):
+                    cp_p = self.vault.dek_envelope_path + cleanup_sfx
+                    if os.path.exists(cp_p):
+                        try:
+                            os.unlink(cp_p)
+                        except OSError:
+                            pass
+                self._record_heal(
+                    "recovered_db_dek_from_shadow",
+                    f"Recovered matching SQLCipher DEK from {os.path.basename(cand_path)} and restored primary envelope",
+                )
+                return conn
+            except Exception:
+                continue
+        return None
 
     def _open(self) -> None:
         self.vault.ensure_initialized()
         dek = self.vault.get_db_dek()
-        os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), mode=0o750, exist_ok=True)
+        parent_dir = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(parent_dir, mode=0o750, exist_ok=True)
         sqlcipher_lib = _find_sqlcipher_library()
+
         if sqlcipher_lib:
-            self._conn = SQLCipherConnection(sqlcipher_lib, self.db_path, dek.hex())
+            # Stage 1: Automatic lossless encryption migration if existing DB is plaintext SQLite3
+            if self._is_plaintext_sqlite_file(self.db_path):
+                try:
+                    migrated_cnt = self._migrate_plaintext_to_sqlcipher(sqlcipher_lib, dek.hex())
+                    self._record_heal(
+                        "migrated_plaintext_sqlite_to_sqlcipher",
+                        f"Losslessly encrypted plaintext SQLite forensic DB to SQLCipher ({migrated_cnt} events preserved)",
+                    )
+                except Exception as mig_exc:
+                    qpath = self._quarantine_db_file(self.db_path, "corrupt_plaintext")
+                    for sc_ext in ("-wal", "-shm"):
+                        if os.path.isfile(self.db_path + sc_ext):
+                            self._quarantine_db_file(self.db_path + sc_ext, f"corrupt_plaintext{sc_ext}")
+                    self._record_heal(
+                        "quarantined_unmigratable_plaintext_db",
+                        f"Plaintext DB migration failed ({mig_exc}); quarantined to {qpath} and initialized fresh SQLCipher DB",
+                    )
+
+            # Stage 2: Open with canonical SQLCipher 4K + HMAC-SHA512, with multi-stage self-healing fallbacks
+            try:
+                self._conn = SQLCipherConnection(sqlcipher_lib, self.db_path, dek.hex())
+            except Exception as open_exc:
+                recovered_conn: Optional[SQLCipherConnection] = None
+
+                # 2a. Check alternate DEK shadow/transaction files (.bak, .prev, .pending)
+                if os.path.isfile(self.db_path):
+                    recovered_conn = self._try_alternate_dek_recovery(sqlcipher_lib)
+
+                # 2b. Probe legacy SQLCipher v3/v4 page-size & KDF profiles across Linux distro upgrades
+                if recovered_conn is None and os.path.isfile(self.db_path):
+                    for prof_name, prof_pragmas in LEGACY_CIPHER_PROFILES:
+                        try:
+                            probe_c = SQLCipherConnection(
+                                sqlcipher_lib, self.db_path, dek.hex(), cipher_pragmas=prof_pragmas, enable_wal=False
+                            )
+                            probe_c.close()
+                            upg_cnt = self._migrate_legacy_sqlcipher_profile(sqlcipher_lib, dek.hex(), prof_pragmas)
+                            recovered_conn = SQLCipherConnection(sqlcipher_lib, self.db_path, dek.hex())
+                            self._record_heal(
+                                "upgraded_legacy_sqlcipher_profile",
+                                f"Upgraded {prof_name} database to canonical 4K HMAC-SHA512 SQLCipher ({upg_cnt} events preserved)",
+                            )
+                            break
+                        except Exception:
+                            continue
+
+                # 2c. Corrupt -wal / -shm sidecar recovery after unclean shutdown
+                if recovered_conn is None and any(os.path.isfile(self.db_path + s) for s in ("-wal", "-shm")):
+                    for s in ("-wal", "-shm"):
+                        if os.path.isfile(self.db_path + s):
+                            self._quarantine_db_file(self.db_path + s, f"corrupt_sidecar{s}")
+                    try:
+                        cand_c = SQLCipherConnection(sqlcipher_lib, self.db_path, dek.hex())
+                        qc = cand_c.query("PRAGMA quick_check")
+                        if qc and str(list(qc[0].values())[0]).lower() == "ok":
+                            recovered_conn = cand_c
+                            self._record_heal(
+                                "quarantined_corrupt_wal_sidecar",
+                                "Quarantined corrupted WAL/SHM journal sidecars and verified SQLCipher integrity",
+                            )
+                        else:
+                            cand_c.close()
+                    except Exception:
+                        recovered_conn = None
+
+                # 2d. Irrecoverably corrupt or orphaned-key DB -> quarantine preserving forensic artifact & re-init
+                if recovered_conn is None:
+                    qpath = self._quarantine_db_file(self.db_path, "unreadable_or_key_mismatch")
+                    for s in ("-wal", "-shm"):
+                        if os.path.isfile(self.db_path + s):
+                            self._quarantine_db_file(self.db_path + s, f"unreadable{s}")
+                    recovered_conn = SQLCipherConnection(sqlcipher_lib, self.db_path, dek.hex())
+                    self._record_heal(
+                        "quarantined_corrupt_sqlcipher_db",
+                        f"Quarantined unreadable DB ({open_exc}) to {qpath} and initialized fresh encrypted SQLCipher DB",
+                    )
+
+                self._conn = recovered_conn
             self.backend = "sqlcipher-aes256-hmac-sha512"
         else:
-            self._conn = FallbackSQLiteConnection(self.db_path)
+            # Fallback mode when libsqlcipher is absent on minimal Linux systems:
+            # if events.db is encrypted (from a prior libsqlcipher run) or corrupt, park/quarantine safely first
+            need_park = False
+            park_tag = "corrupt_sqlite"
+            if os.path.isfile(self.db_path) and os.path.getsize(self.db_path) > 0:
+                if not self._is_plaintext_sqlite_file(self.db_path):
+                    need_park = True
+                    park_tag = "encrypted_sqlcipher_parked"
+            if need_park:
+                qpath = self._quarantine_db_file(self.db_path, park_tag)
+                for s in ("-wal", "-shm"):
+                    if os.path.isfile(self.db_path + s):
+                        self._quarantine_db_file(self.db_path + s, f"{park_tag}{s}")
+                self._record_heal(
+                    "parked_encrypted_db_without_sqlcipher",
+                    f"libsqlcipher not installed; parked encrypted DB at {qpath} and initialized PQC-chained SQLite fallback",
+                )
+            try:
+                self._conn = FallbackSQLiteConnection(self.db_path)
+                self._conn.query("SELECT count(*) FROM sqlite_master")
+            except Exception as fb_exc:
+                qpath = self._quarantine_db_file(self.db_path, "corrupt_sqlite")
+                for s in ("-wal", "-shm"):
+                    if os.path.isfile(self.db_path + s):
+                        self._quarantine_db_file(self.db_path + s, f"corrupt_sqlite{s}")
+                self._conn = FallbackSQLiteConnection(self.db_path)
+                self._record_heal(
+                    "quarantined_corrupt_fallback_db",
+                    f"Quarantined corrupted SQLite DB ({fb_exc}) to {qpath} and initialized fresh DB",
+                )
             self.backend = "sqlite3-fallback-mldsa-chained"
-        try:
-            os.chmod(self.db_path, 0o640)
-        except OSError:
-            pass
+
+        self._apply_db_permissions()
         self._conn.exec_script(SCHEMA_SQL)
 
     def close(self) -> None:
@@ -637,11 +1099,142 @@ class SecurePCForensicDB:
                 "verified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
 
-    def rekey(self) -> dict[str, Any]:
-        """Rotate the 256-bit SQLCipher DEK in place and re-wrap with fresh Hybrid ML-KEM-1024 + X25519."""
+    def repair_audit_chain(self) -> dict[str, Any]:
+        """
+        Explicit administrator self-healing for a broken/unverifiable audit chain
+        (e.g., after signing key rotation or legacy pre-v2.4.1 embedded-NUL row drift).
+        Preserves a forensic pre-heal snapshot in quarantine before re-anchoring checkpoints.
+        """
         with self._lock:
-            new_dek = self.vault.generate_and_store_new_dek()
-            self._conn.rekey(new_dek.hex())
+            pre = self.verify_chain()
+            if pre.get("valid"):
+                return {"repaired": False, "backup_path": "", "verification": pre}
+
+            parent = os.path.dirname(os.path.abspath(self.db_path))
+            qdir = os.path.join(parent, "quarantine")
+            os.makedirs(qdir, mode=0o700, exist_ok=True)
+            ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup_path = os.path.join(qdir, f"{os.path.basename(self.db_path)}.{ts}.pre-chain-heal")
+            try:
+                if os.path.isfile(self.db_path):
+                    shutil.copy2(self.db_path, backup_path)
+                    os.chmod(backup_path, 0o600)
+            except OSError:
+                backup_path = ""
+
+            # Sanitize any legacy NUL bytes & recompute row_hash on rows that drifted
+            all_rows = self._conn.query(
+                "SELECT id, ts_iso, direction, scope, verdict, category, country_cc, proto, "
+                "src_ip, src_port, dst_ip, dst_port, domain, pid, binary, sha256, row_hash "
+                "FROM events ORDER BY id ASC"
+            )
+            fixed_rows = 0
+            if all_rows:
+                self._conn.exec_script("BEGIN IMMEDIATE;")
+                try:
+                    for r in all_rows:
+                        clean_r = dict(r)
+                        had_nul = False
+                        for k, v in list(clean_r.items()):
+                            if isinstance(v, str) and "\x00" in v:
+                                clean_r[k] = v.replace("\x00", "")
+                                had_nul = True
+                        expected_rh = _compute_row_hash(clean_r)
+                        if had_nul or expected_rh != r["row_hash"]:
+                            self._conn.execute(
+                                "UPDATE events SET domain = ?, binary = ?, row_hash = ? WHERE id = ?",
+                                (clean_r["domain"], clean_r["binary"], expected_rh, int(r["id"])),
+                            )
+                            clean_r["row_hash"] = expected_rh
+                            fixed_rows += 1
+                        r["row_hash"] = expected_rh
+                    self._conn.exec_script("DELETE FROM audit_checkpoints;")
+                    self._conn.exec_script("COMMIT;")
+                except Exception:
+                    try:
+                        self._conn.exec_script("ROLLBACK;")
+                    except Exception:
+                        pass
+                    raise
+            else:
+                self._conn.exec_script("DELETE FROM audit_checkpoints;")
+
+            # Re-seal contiguous checkpoints signed by the active PQC Vault signing key
+            sig_alg = self.vault.get_status()["sig_algorithm"]
+            prev_hash = "0" * 128
+            bsize = max(10, self.checkpoint_batch_size)
+            for idx in range(0, len(all_rows), bsize):
+                chunk = all_rows[idx : idx + bsize]
+                first_id = int(chunk[0]["id"])
+                last_id = int(chunk[-1]["id"])
+                h = hashlib.sha512()
+                for r in chunk:
+                    h.update(f"{r['id']}:{r['row_hash']}\n".encode("ascii"))
+                batch_merkle = h.hexdigest()
+                ts_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                cp_body = {
+                    "ts_iso": ts_iso,
+                    "first_event_id": first_id,
+                    "last_event_id": last_id,
+                    "event_count": len(chunk),
+                    "batch_merkle_sha512": batch_merkle,
+                    "prev_chain_hash": prev_hash,
+                }
+                chain_hash = sha512_hex(_canonical_json(cp_body))
+                signed_obj = dict(cp_body, chain_hash=chain_hash)
+                sig_b64 = self.vault.sign_json_object(signed_obj)
+                self._conn.execute(
+                    """
+                    INSERT INTO audit_checkpoints (
+                        ts_iso, first_event_id, last_event_id, event_count,
+                        batch_merkle_sha512, prev_chain_hash, chain_hash, sig_algorithm, signature
+                    ) VALUES (?,?,?,?,?,?,?,?,?)
+                    """,
+                    (ts_iso, first_id, last_id, len(chunk), batch_merkle, prev_hash, chain_hash, sig_alg, sig_b64),
+                )
+                prev_hash = chain_hash
+
+            self._pending_since_cp = 0
+            self._last_cp_time = time.time()
+            post = self.verify_chain()
+            self._record_heal(
+                "reanchored_audit_chain",
+                f"Re-anchored {len(all_rows)} event(s) ({fixed_rows} row hash(es) repaired) with {sig_alg}; pre-heal backup at {backup_path}",
+            )
+            return {
+                "repaired": True,
+                "fixed_rows": fixed_rows,
+                "backup_path": backup_path,
+                "verification": post,
+            }
+
+    def rekey(self) -> dict[str, Any]:
+        """Transactionally rotate the 256-bit SQLCipher DEK in place and re-wrap with Hybrid ML-KEM-1024 + X448."""
+        import secrets as _secrets
+
+        with self._lock:
+            self.vault.ensure_initialized()
+            dek_path = self.vault.dek_envelope_path
+            prev_path = dek_path + ".prev"
+            pending_path = dek_path + ".pending"
+            if os.path.isfile(dek_path):
+                shutil.copy2(dek_path, prev_path)
+                os.chmod(prev_path, 0o600)
+
+            new_dek = _secrets.token_bytes(32)
+            new_env = self.vault.wrap_secret(new_dek, purpose="SecurePC-DB-DEK-v2")
+            _write_json_with_backup(pending_path, new_env, mode=0o600)
+            try:
+                self._conn.rekey(new_dek.hex())
+                _write_json_with_backup(dek_path, new_env, mode=0o600)
+            finally:
+                for tmp_p in (pending_path, pending_path + ".bak", prev_path):
+                    if os.path.exists(tmp_p):
+                        try:
+                            os.unlink(tmp_p)
+                        except OSError:
+                            pass
+
             self.seal_checkpoint(force=True)
             return {
                 "rekeyed": True,

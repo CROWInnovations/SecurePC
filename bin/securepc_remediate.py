@@ -28,7 +28,10 @@ Provides:
        clear, alert-only drift events for external OS/hardware/persistence changes.
 """
 
+from __future__ import annotations
+
 import datetime
+import grp
 import hashlib
 import json
 import os
@@ -39,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -50,6 +53,8 @@ import securepc_platform as sp  # noqa: E402
 import securepc_pqc_crypto as pqc  # noqa: E402
 
 DEFAULT_STATE_DIR = "/var/lib/securepc/hardening"
+DEFAULT_DB_PATH = "/var/log/securepc/events.db"
+DEFAULT_RUN_DIR = "/run/securepc"
 DEFAULT_SYSCTL_DROPIN = "/etc/sysctl.d/99-securepc-hardening.conf"
 DEFAULT_SSHD_DROPIN = "/etc/ssh/sshd_config.d/99-securepc-hardening.conf"
 ENABLE_FW_SCRIPT = os.path.join(SCRIPT_DIR, "enable-securepc-firewall.sh")
@@ -157,6 +162,8 @@ class HardeningRemediationManager:
         sysctl_dropin: str = DEFAULT_SYSCTL_DROPIN,
         sshd_dropin: str = DEFAULT_SSHD_DROPIN,
         proc_sys_root: str = "/proc/sys",
+        db_path: str = DEFAULT_DB_PATH,
+        run_dir: str = DEFAULT_RUN_DIR,
     ):
         self.vault = vault or pqc.SecurePCPQCVault()
         self.state_dir = state_dir
@@ -167,6 +174,8 @@ class HardeningRemediationManager:
         self.sysctl_dropin = sysctl_dropin
         self.sshd_dropin = sshd_dropin
         self.proc_sys_root = proc_sys_root
+        self.db_path = db_path
+        self.run_dir = run_dir
 
     def _ensure_dirs(self) -> None:
         os.makedirs(self.state_dir, mode=0o700, exist_ok=True)
@@ -602,15 +611,21 @@ class HardeningRemediationManager:
         self,
         twin: Optional[dict[str, Any]] = None,
         check_firewall: bool = False,
+        db: Any = None,
+        db_recover_cb: Optional[Callable[[], Any]] = None,
+        heal_audit_chain: bool = False,
+        standalone_db_heal: bool = False,
     ) -> dict[str, Any]:
         """
         Continuous Self-Healing Engine:
-          1. Repairs PQC vault directory/file permissions and missing/corrupt .bak envelopes.
-          2. Verifies SecurePC managed drop-ins against Dual-PQC SHA-512 manifest; quarantines
+          1. Repairs PQC vault directory/file permissions, keypair .bak shadows, .pub keys, and DEK envelopes.
+          2. Repairs/migrates PQC SQLCipher forensic database (SQLite->SQLCipher, v3->v4, WAL/DEK recovery,
+             optional audit-chain re-anchoring) and verifies runtime log/IPC directory permissions.
+          3. Verifies SecurePC managed drop-ins against Dual-PQC SHA-512 manifest; quarantines
              corrupted drop-ins and restores clean verified copies.
-          3. Auto-heals drifted Tier-A sysctls previously hardened by SecurePC (re-checking
+          4. Auto-heals drifted Tier-A sysctls previously hardened by SecurePC (re-checking
              workload conflicts first so nothing ever breaks).
-          4. Optionally restores SecurePC nftables firewall table if externally flushed.
+          5. Optionally restores SecurePC nftables firewall table if externally flushed.
         """
         platform_twin = twin or sp.probe_platform_twin()
         actions: list[dict[str, Any]] = []
@@ -618,49 +633,18 @@ class HardeningRemediationManager:
         state = self.load_state()
         state_dirty = False
 
-        # 1. PQC Vault permissions & shadow backup healing
+        # 1. PQC Vault permissions, keypair shadows & DEK envelope healing
         pqc_healed = 0
         try:
             kdir = self.vault.keys_dir
-            if os.path.isdir(kdir):
-                dmode = stat.S_IMODE(os.stat(kdir).st_mode)
-                if dmode & 0o077:
-                    os.chmod(kdir, 0o700)
-                    pqc_healed += 1
-                    actions.append({"component": "pqc_vault", "action": "chmod_0700", "target": kdir, "ok": True})
-                for fn in os.listdir(kdir):
-                    if fn.endswith((".key", ".pqc.json", ".bak")):
-                        fp = os.path.join(kdir, fn)
-                        if os.path.isfile(fp) and (stat.S_IMODE(os.stat(fp).st_mode) & 0o077):
-                            os.chmod(fp, 0o600)
-                            pqc_healed += 1
-                            actions.append({"component": "pqc_vault", "action": "chmod_0600", "target": fp, "ok": True})
-            # Trigger self-healing DEK verification if DEK envelope exists
-            if os.path.isfile(self.vault.dek_envelope_path) or os.path.isfile(self.vault.dek_envelope_path + ".bak"):
-                before = len(self.vault.self_heal_events)
-                self.vault.get_db_dek()
-                if len(self.vault.self_heal_events) > before:
-                    pqc_healed += 1
-                    actions.append({
-                        "component": "pqc_vault",
-                        "action": "recovered_corrupt_dek_from_bak",
-                        "target": self.vault.dek_envelope_path,
-                        "ok": True,
-                    })
-                if os.path.isfile(self.vault.dek_envelope_path) and not os.path.isfile(self.vault.dek_envelope_path + ".bak"):
-                    shutil.copy2(self.vault.dek_envelope_path, self.vault.dek_envelope_path + ".bak")
-                    os.chmod(self.vault.dek_envelope_path + ".bak", 0o600)
-                    pqc_healed += 1
-                    actions.append({
-                        "component": "pqc_vault",
-                        "action": "reseeded_dek_bak",
-                        "target": self.vault.dek_envelope_path + ".bak",
-                        "ok": True,
-                    })
+            if os.path.isdir(kdir) or standalone_db_heal or db is not None or db_recover_cb is not None:
+                v_actions = self.vault.heal_vault()
+                pqc_healed += len(v_actions)
+                actions.extend(v_actions)
             checks_verified.append({
                 "subsystem": "PQC Key Vault & Shadow Envelopes",
                 "status": "HEALED" if pqc_healed else "OK",
-                "detail": f"Repaired {pqc_healed} vault item(s)" if pqc_healed else "0700/0600 permissions & .bak DEK envelope verified",
+                "detail": f"Repaired {pqc_healed} vault item(s)" if pqc_healed else "0700/0600 permissions, keypair .bak shadows & DEK envelope verified",
             })
         except Exception as exc:
             actions.append({"component": "pqc_vault", "action": "check_error", "error": str(exc), "ok": False})
@@ -669,6 +653,117 @@ class HardeningRemediationManager:
                 "status": "ERROR",
                 "detail": str(exc),
             })
+
+        # 2. PQC SQLCipher Forensic Database, Audit Chain & Log/IPC Directory Hygiene
+        if db is not None or db_recover_cb is not None or standalone_db_heal:
+            db_healed = 0
+            temp_db = None
+            try:
+                if os.geteuid() == 0:
+                    spc_gid = 0
+                    try:
+                        spc_gid = grp.getgrnam("securepc").gr_gid
+                    except KeyError:
+                        spc_gid = 0
+                    log_dir = os.path.dirname(os.path.abspath(self.db_path))
+                    for d_target, want_gid in ((log_dir, spc_gid), (self.run_dir, spc_gid)):
+                        if not d_target:
+                            continue
+                        if not os.path.isdir(d_target):
+                            os.makedirs(d_target, mode=0o750, exist_ok=True)
+                            os.chown(d_target, 0, want_gid)
+                            os.chmod(d_target, 0o750)
+                            db_healed += 1
+                            actions.append({"component": "runtime_dirs", "action": "mkdir_0750", "target": d_target, "ok": True})
+                        else:
+                            st_d = os.stat(d_target)
+                            if stat.S_IMODE(st_d.st_mode) != 0o750 or st_d.st_uid != 0 or (want_gid and st_d.st_gid != want_gid):
+                                os.chown(d_target, 0, want_gid)
+                                os.chmod(d_target, 0o750)
+                                db_healed += 1
+                                actions.append({"component": "runtime_dirs", "action": "fix_perms_0750", "target": d_target, "ok": True})
+
+                active_db = db
+                if active_db is None and db_recover_cb is not None:
+                    active_db = db_recover_cb()
+                    if active_db is not None:
+                        db_healed += 1
+                        actions.append({
+                            "component": "forensic_db",
+                            "action": "reattached_live_daemon_db",
+                            "target": getattr(active_db, "db_path", self.db_path),
+                            "ok": True,
+                        })
+                elif active_db is None and standalone_db_heal:
+                    import securepc_db as sdb
+
+                    temp_db = sdb.SecurePCForensicDB(db_path=self.db_path, vault=self.vault)
+                    active_db = temp_db
+
+                if active_db is None:
+                    raise RuntimeError("Forensic database could not be initialized")
+
+                # Drain any automatic migration/recovery actions recorded on the DB instance
+                db_heal_evs = getattr(active_db, "self_heal_events", None)
+                if isinstance(db_heal_evs, list) and db_heal_evs:
+                    while db_heal_evs:
+                        ev = db_heal_evs.pop(0)
+                        db_healed += 1
+                        actions.append({
+                            "component": ev.get("component", "forensic_db"),
+                            "action": ev.get("action", "db_self_healed"),
+                            "target": ev.get("target", self.db_path),
+                            "detail": ev.get("detail", ""),
+                            "ok": True,
+                        })
+
+                ver = active_db.verify_chain()
+                if not ver.get("valid") and heal_audit_chain:
+                    rep = active_db.repair_audit_chain()
+                    # Drain repair_audit_chain event
+                    if isinstance(db_heal_evs, list):
+                        while db_heal_evs:
+                            ev = db_heal_evs.pop(0)
+                            db_healed += 1
+                            actions.append({
+                                "component": ev.get("component", "forensic_db"),
+                                "action": ev.get("action", "reanchored_audit_chain"),
+                                "target": ev.get("target", self.db_path),
+                                "detail": ev.get("detail", ""),
+                                "ok": True,
+                            })
+                    ver = rep.get("verification", ver)
+
+                if ver.get("valid"):
+                    checks_verified.append({
+                        "subsystem": "PQC Forensic Database & Audit Chain",
+                        "status": "HEALED" if db_healed else "OK",
+                        "detail": (
+                            f"{ver.get('db_backend', 'sqlcipher')} · {ver.get('sig_algorithm', 'PQC')}+SHA-512 verified "
+                            f"({ver.get('events_verified', 0)} events / {ver.get('checkpoints_verified', 0)} checkpoints)"
+                        ),
+                    })
+                else:
+                    err_str = "; ".join(ver.get("errors") or ["Audit chain verification failed"])
+                    actions.append({"component": "forensic_db", "action": "verify_chain_failed", "target": self.db_path, "error": err_str, "ok": False})
+                    checks_verified.append({
+                        "subsystem": "PQC Forensic Database & Audit Chain",
+                        "status": "ERROR",
+                        "detail": err_str,
+                    })
+            except Exception as exc:
+                actions.append({"component": "forensic_db", "action": "db_heal_error", "target": self.db_path, "error": str(exc), "ok": False})
+                checks_verified.append({
+                    "subsystem": "PQC Forensic Database & Audit Chain",
+                    "status": "ERROR",
+                    "detail": str(exc),
+                })
+            finally:
+                if temp_db is not None:
+                    try:
+                        temp_db.close()
+                    except Exception:
+                        pass
 
         # 2. Managed Drop-In Integrity Verification & Quarantine/Restore Self-Healing
         dropin_healed = 0

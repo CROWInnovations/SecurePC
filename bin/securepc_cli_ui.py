@@ -167,6 +167,10 @@ def render_admin_result(kind: str, payload: dict[str, Any]) -> int:
             print("\n  Repair Actions Taken:")
             for act in data["actions"]:
                 print(f"    {_badge('HEALED' if act.get('ok') else 'ERROR')} {act.get('component')}: {act.get('action')} -> {act.get('target', '')}")
+                if act.get("detail"):
+                    print(f"               {DIM}{act['detail']}{RESET}")
+                elif act.get("error"):
+                    print(f"               {RED}{act['error']}{RESET}")
         print("")
         return 0 if ok else 1
 
@@ -177,12 +181,16 @@ def render_admin_result(kind: str, payload: dict[str, Any]) -> int:
 
     if kind == "db_verify":
         _hdr("SecurePC PQC Forensic Database Integrity Check")
-        valid = bool(data.get("valid"))
+        valid = bool(ok and data.get("valid"))
         print(f"  Integrity   : {_badge('VERIFIED' if valid else 'FAIL')}")
+        if data.get("db_backend"):
+            print(f"  DB Backend  : {data.get('db_backend')}")
         print(f"  Events      : {data.get('events_verified', 0)} verified  |  Checkpoints: {data.get('checkpoints_verified', 0)}")
-        print(f"  Algorithm   : {data.get('sig_algorithm', 'ML-DSA-87')} + SHA-512")
-        if data.get("error"):
-            print(f"  Detail      : {RED}{data['error']}{RESET}")
+        print(f"  Algorithm   : {data.get('sig_algorithm', 'PQC')} + SHA-512")
+        err_detail = data.get("error") or msg or "; ".join(data.get("errors") or [])
+        if err_detail and not valid:
+            print(f"  Detail      : {RED}{err_detail}{RESET}")
+            print(f"  Remediation : {DIM}sudo securepc heal{RESET}")
         print("")
         return 0 if valid else 1
 

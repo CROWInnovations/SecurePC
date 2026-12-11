@@ -6,6 +6,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.4.2] - 2026-12-10
+
+### Added & Fixed
+- **Cross-Distro Self-Healing PQC Vault & Lossless SQLCipher Auto-Migration (`bin/securepc_pqc_crypto.py`, `bin/securepc_db.py`, `bin/securepc_remediate.py`, `bin/securepc_hardening.py`)**:
+  - **Lossless SQLite-to-SQLCipher & SQLCipher v3/v4 Auto-Upgrade**: Automatically detects when an existing `events.db` was created under the plaintext SQLite3 fallback (or legacy SQLCipher 3 1K/HMAC-SHA1 profile) before `libsqlcipher` became available and atomically encrypts/migrates all events, checkpoints, and WAL frames into canonical 4K `HMAC_SHA512` SQLCipher format with zero data loss.
+  - **Multiarch-Safe `libsqlcipher` Discovery**: Added `ldconfig -p` discovery plus ELF/ABI `ctypes.CDLL` symbol validation so 32-bit multiarch `.so` libraries on 64-bit hosts or non-FHS distributions never crash initialization.
+  - **Keypair `.key.bak` Shadow Redundancy, AEAD DEK Recovery & Crash-Safe Transactional Rekey**: Added atomic `.key.bak` shadow backups and automatic `.pub` regeneration for all KEM and signing keypairs, KEM + AES-256-GCM AEAD DEK recovery across signing-key rotations, OpenSSL 3.5+ `ML-KEM-1024` / `ML-DSA-87` CLI interop on older Python `cryptography` stacks, `.prev`/`.pending` power-loss recovery during `db-rekey`, and forensic quarantine of corrupt WAL/DB files.
+- **End-to-End `securepc heal` & `securepc doctor [--fix]` Live Daemon Recovery (`bin/securepc-monitor.py`, `bin/securepc_ipc.py`, `bin/securepc-admin-helper`, `bin/securepc`, `bin/securepc_cli_ui.py`, `install.sh`)**:
+  - Wired live `db_recover_callback` hot-reattachment into `securepc-monitor.py` and `SecurePCIPCServer` (plus cross-distro `systemd` / `OpenRC` / `SysVinit` / direct-daemon restart fallback in `securepc-admin-helper` and audit-chain re-anchoring with pre-heal forensic quarantine backups) so `sudo securepc heal` and `sudo securepc doctor --fix` repair any PQC Vault, SQLCipher DB, audit chain, or degraded daemon state on any Linux distribution.
+  - Upgraded `install.sh` and `securepc-admin-helper` post-restart readiness checks to verify live Unix-socket responses (with 90s verification headroom for 250k+ event databases) and added automated multi-scenario failure-injection tests (`test_10`) in `tests/test_securepc_v2.py`.
+
+---
+
 ## [2.4.1] - 2026-12-10
 
 ### Added
@@ -170,7 +183,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - **False-Positive LAN Threat Alerts (`bin/build-firewall-ruleset.py`, `bin/securepc-monitor.py`, `etc/securepc.conf`)**:
-  - Added `meta pkttype { broadcast, multicast }` and `fib daddr type { broadcast, multicast }` silent drops (plus `iptables` `addrtype BROADCAST/MULTICAST`) so directed subnet broadcasts (e.g. `192.168.0.255`) never trigger `[SECUREPC-BLK:UNSOLICITED-IN]` alerts.
+  - Added `meta pkttype { broadcast, multicast }` and `fib daddr type { broadcast, multicast }` silent drops (plus `iptables` `addrtype BROADCAST/MULTICAST`) so directed subnet broadcasts (e.g. `192.168.50.255`) never trigger `[SECUREPC-BLK:UNSOLICITED-IN]` alerts.
   - Added `ALLOW_LAN_INBOUND="1"` default so legitimate unicast Private LAN and local Docker bridge connections are allowed and audited in `private-lan.log` while Public Internet remains strictly `policy drop;`.
   - Stopped inbound blocked events from polluting `outbound-internet.log` / `outbound-summary.txt` and fixed inbound GeoIP attribution to evaluate remote `src_ip`.
 

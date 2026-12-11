@@ -195,8 +195,9 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "2.4.1",
+        version: str = "2.4.2",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
+        db_recover_callback: Optional[Callable[[], Any]] = None,
     ):
         self.sock_path = sock_path
         self.db = db
@@ -209,6 +210,7 @@ class SecurePCIPCServer:
         self.unread_non_us_path = unread_non_us_path
         self.version = version
         self.status_callback = status_callback
+        self.db_recover_callback = db_recover_callback
 
         self._running = False
         self._srv_sock: Optional[socket.socket] = None
@@ -232,9 +234,38 @@ class SecurePCIPCServer:
         self._last_drift: dict[str, Any] = {"drift_detected": False, "drift_count": 0, "regressions": 0, "events": []}
         self._last_heal: dict[str, Any] = {"ok": True, "healed_count": 0, "actions": [], "recent_heal_log": []}
         self._twin_profile: str = "auto"
-        self._remediate_mgr = HardeningRemediationManager(vault=vault) if vault else None
+        self._remediate_mgr = HardeningRemediationManager(vault=vault)
         self._enable_twin_loop: bool = os.geteuid() == 0
         self._daemon_started_epoch: float = time.time()  # SECUREPC_ABOUT_REDESIGN_PATCH_V6
+
+    def _ensure_db_active(self):
+        """Ensure forensic DB handle is active (and its backing file exists); hot-recover via callback if degraded."""
+        if (
+            self.db is not None
+            and getattr(self.db, "_conn", None) is not None
+            and os.path.isfile(getattr(self.db, "db_path", ""))
+        ):
+            return self.db
+        if self.db_recover_callback is not None:
+            try:
+                rec_db = self.db_recover_callback()
+                if rec_db is not None:
+                    self.db = rec_db
+                    if getattr(rec_db, "vault", None) is not None:
+                        self.vault = rec_db.vault
+                        if self._remediate_mgr is not None:
+                            self._remediate_mgr.vault = rec_db.vault
+                    with self._lock:
+                        need_warm = len(self._recent_events) == 0
+                    if need_warm:
+                        try:
+                            self._prewarm_recent_buffers()
+                        except Exception:
+                            pass
+                    return self.db
+            except Exception:
+                pass
+        return self.db
 
     def start(self) -> None:
         self._running = True
@@ -534,14 +565,20 @@ class SecurePCIPCServer:
     def _run_twin_cycle(self, profile: Optional[str] = None, auto_heal: bool = True, record_db: bool = True) -> dict[str, Any]:
         """Execute one Continuous System Twin probe + Hardening audit + Self-Heal + Drift check."""
         prof = profile or self._twin_profile or "auto"
-        pqc_st = self.vault.get_status() if self.vault else {}
         twin = probe_platform_twin()
         heal_res = self._last_heal
         if auto_heal and self._remediate_mgr and os.geteuid() == 0:
             try:
-                heal_res = self._remediate_mgr.run_self_heal(twin=twin, check_firewall=True)
+                heal_res = self._remediate_mgr.run_self_heal(
+                    twin=twin,
+                    check_firewall=True,
+                    db=self.db,
+                    db_recover_cb=self._ensure_db_active,
+                    heal_audit_chain=False,
+                )
             except Exception as exc:
                 heal_res = {"ok": False, "healed_count": 0, "actions": [], "error": str(exc)}
+        pqc_st = self.vault.get_status() if self.vault else {}
         rep = run_hardening_audit(profile=prof, twin=twin, pqc_status=pqc_st)
         drift_res = {"drift_detected": False, "drift_count": 0, "regressions": 0, "events": []}
         if self._remediate_mgr:
@@ -1661,9 +1698,10 @@ class SecurePCIPCServer:
             }
 
         if op == "db_verify":
-            if not self.db:
-                return {"ok": False, "error": "Forensic database is not active"}
-            res = self.db.verify_chain()
+            active_db = self._ensure_db_active()
+            if not active_db:
+                return {"ok": False, "error": "Forensic database is not active (run 'sudo securepc heal' to repair)"}
+            res = active_db.verify_chain()
             self._last_verify = res
             return {"ok": True, "data": res}
 
@@ -1967,7 +2005,17 @@ class SecurePCIPCServer:
                 return {"ok": False, "error": "Root privilege required for hardening_heal"}
             if not self._remediate_mgr:
                 return {"ok": False, "error": "Remediation manager unavailable"}
-            res = self._remediate_mgr.run_self_heal(check_firewall=True)
+            res = self._remediate_mgr.run_self_heal(
+                check_firewall=True,
+                db=self._ensure_db_active(),
+                db_recover_cb=self._ensure_db_active,
+                heal_audit_chain=True,
+            )
+            if self.db:
+                try:
+                    self._last_verify = self.db.verify_chain()
+                except Exception:
+                    pass
             self._last_heal = res
             self._run_twin_cycle(auto_heal=False, record_db=True)
             return {"ok": bool(res.get("ok")), "data": res}
@@ -1985,9 +2033,10 @@ class SecurePCIPCServer:
         if op == "db_rekey":
             if caller_uid != 0:
                 return {"ok": False, "error": "Root privilege required for db_rekey"}
-            if not self.db:
-                return {"ok": False, "error": "Forensic database is not active"}
-            return {"ok": True, "data": self.db.rekey()}
+            active_db = self._ensure_db_active()
+            if not active_db:
+                return {"ok": False, "error": "Forensic database is not active (run 'sudo securepc heal' to repair)"}
+            return {"ok": True, "data": active_db.rekey()}
 
         if op == "record_temp_rule":
             if caller_uid != 0:

@@ -198,7 +198,7 @@
   $("topShield")?.addEventListener("click", jumpToActiveFirewallAlerts);
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "2.4.1";
+  const BOOT_UI_VERSION = "2.4.2";
   let updateInProgress = false;
   let reloadScheduled = false;
 

@@ -28,6 +28,8 @@ with cross-distro tiered provider fallback and self-healing key-envelope durabil
        SHA-512 integrity check; corrupted/truncated primary files heal automatically.
 """
 
+from __future__ import annotations
+
 import base64
 import datetime
 import hashlib
@@ -35,6 +37,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 from typing import Any, Optional
@@ -166,6 +169,27 @@ def _write_json_with_backup(path: str, obj: dict[str, Any], mode: int = 0o600) -
     _atomic_write_bytes(path + ".bak", raw, mode=mode)
 
 
+def _write_keypair_with_backup(priv_path: str, priv_pem: bytes, pub_path: str, pub_pem: bytes) -> None:
+    """Atomically persist a PEM keypair alongside a 0600 .key.bak shadow copy."""
+    _atomic_write_bytes(priv_path, priv_pem, mode=0o600)
+    _atomic_write_bytes(priv_path + ".bak", priv_pem, mode=0o600)
+    _atomic_write_bytes(pub_path, pub_pem, mode=0o644)
+
+
+def _openssl_regen_pub(priv_path: str, pub_path: str) -> bool:
+    ossl = shutil.which("openssl") or "openssl"
+    parent = os.path.dirname(os.path.abspath(pub_path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ossl_pub.", dir=parent) as td:
+        tmp_pub = os.path.join(td, "pub.pem")
+        cp = subprocess.run([ossl, "pkey", "-in", priv_path, "-pubout", "-out", tmp_pub], capture_output=True, timeout=15.0, check=False)
+        if cp.returncode != 0 or not os.path.isfile(tmp_pub):
+            return False
+        with open(tmp_pub, "rb") as f:
+            _atomic_write_bytes(pub_path, f.read(), mode=0o644)
+    return True
+
+
 def _openssl_gen_keypair(alg: str, priv_path: str, pub_path: str) -> None:
     ossl = shutil.which("openssl") or "openssl"
     parent = os.path.dirname(os.path.abspath(priv_path))
@@ -175,10 +199,28 @@ def _openssl_gen_keypair(alg: str, priv_path: str, pub_path: str) -> None:
         tmp_pub = os.path.join(td, "pub.pem")
         subprocess.run([ossl, "genpkey", "-algorithm", alg, "-out", tmp_priv], check=True, capture_output=True, timeout=15.0)
         subprocess.run([ossl, "pkey", "-in", tmp_priv, "-pubout", "-out", tmp_pub], check=True, capture_output=True, timeout=15.0)
-        with open(tmp_priv, "rb") as f:
-            _atomic_write_bytes(priv_path, f.read(), mode=0o600)
-        with open(tmp_pub, "rb") as f:
-            _atomic_write_bytes(pub_path, f.read(), mode=0o644)
+        with open(tmp_priv, "rb") as f_priv, open(tmp_pub, "rb") as f_pub:
+            _write_keypair_with_backup(priv_path, f_priv.read(), pub_path, f_pub.read())
+
+
+def _openssl_decap(priv_path: str, ct_bytes: bytes) -> bytes:
+    """OpenSSL 3.5+ ML-KEM-1024 decapsulation fallback when python3-cryptography < 46."""
+    ossl = shutil.which("openssl") or "openssl"
+    with tempfile.TemporaryDirectory(prefix="spc_decap_") as td:
+        ct_p = os.path.join(td, "ct.bin")
+        ss_p = os.path.join(td, "ss.bin")
+        with open(ct_p, "wb") as f:
+            f.write(ct_bytes)
+        cp = subprocess.run(
+            [ossl, "pkeyutl", "-decap", "-inkey", priv_path, "-in", ct_p, "-out", ss_p],
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+        if cp.returncode != 0 or not os.path.isfile(ss_p):
+            raise RuntimeError(f"OpenSSL pkeyutl decap failed: {cp.stderr.decode('utf-8', errors='replace').strip()}")
+        with open(ss_p, "rb") as f:
+            return f.read()
 
 
 def _openssl_sign(priv_path: str, payload: bytes) -> bytes:
@@ -274,72 +316,118 @@ class SecurePCPQCVault:
         self._pqc_tier, self._cnsa_compliant = _compute_tier_label(HAS_NATIVE_PQC, self._ossl_caps)
         self.self_heal_events: list[dict[str, Any]] = []
 
+    def _record_heal(self, action: str, path: str, detail: str = "") -> None:
+        self.self_heal_events.append({
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "action": action,
+            "path": path,
+            "detail": detail,
+        })
+
+    def _quarantine_corrupt_file(self, path: str, tag: str = "corrupt") -> str:
+        if not os.path.isfile(path):
+            return ""
+        qdir = os.path.join(self.keys_dir, "quarantine")
+        os.makedirs(qdir, mode=0o700, exist_ok=True)
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        qpath = os.path.join(qdir, f"{os.path.basename(path)}.{ts}.{tag}")
+        try:
+            shutil.copy2(path, qpath)
+            os.chmod(qpath, 0o600)
+            os.unlink(path)
+            return qpath
+        except OSError:
+            return ""
+
+    def _load_or_generate_kem_keypair(self, priv_path: str, pub_path: str, gen_fn: Any, label: str) -> tuple[Any, Any]:
+        """Load a PEM KEM keypair with automatic .bak recovery, .bak seeding, and .pub regeneration."""
+        priv_obj = None
+        bak_path = priv_path + ".bak"
+        if os.path.isfile(priv_path):
+            try:
+                with open(priv_path, "rb") as f:
+                    raw_priv = f.read()
+                priv_obj = load_pem_private_key(raw_priv, password=None)
+                if not os.path.isfile(bak_path):
+                    _atomic_write_bytes(bak_path, raw_priv, mode=0o600)
+            except Exception as exc:
+                if os.path.isfile(bak_path):
+                    try:
+                        with open(bak_path, "rb") as f:
+                            raw_bak = f.read()
+                        priv_obj = load_pem_private_key(raw_bak, password=None)
+                        _atomic_write_bytes(priv_path, raw_bak, mode=0o600)
+                        self._record_heal("pqc_key_recovered_from_bak", priv_path, f"Recovered {label} from .bak ({exc})")
+                    except Exception:
+                        priv_obj = None
+                if priv_obj is None:
+                    qpath = self._quarantine_corrupt_file(priv_path, "corrupt_key")
+                    self._record_heal("pqc_key_quarantined_reseeded", priv_path, f"Quarantined corrupt {label} to {qpath}")
+        elif os.path.isfile(bak_path):
+            try:
+                with open(bak_path, "rb") as f:
+                    raw_bak = f.read()
+                priv_obj = load_pem_private_key(raw_bak, password=None)
+                _atomic_write_bytes(priv_path, raw_bak, mode=0o600)
+                self._record_heal("pqc_key_recovered_from_bak", priv_path, f"Restored missing {label} from .bak")
+            except Exception:
+                self._quarantine_corrupt_file(bak_path, "corrupt_bak")
+
+        if priv_obj is None:
+            priv_obj = gen_fn()
+            pub_obj = priv_obj.public_key()
+            _write_keypair_with_backup(
+                priv_path,
+                priv_obj.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+                pub_path,
+                pub_obj.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
+            )
+            return priv_obj, pub_obj
+
+        pub_obj = priv_obj.public_key()
+        pub_ok = False
+        if os.path.isfile(pub_path):
+            try:
+                with open(pub_path, "rb") as f:
+                    load_pem_public_key(f.read())
+                pub_ok = True
+            except Exception:
+                pub_ok = False
+        if not pub_ok:
+            _atomic_write_bytes(
+                pub_path,
+                pub_obj.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
+                mode=0o644,
+            )
+            self._record_heal("pqc_pubkey_regenerated", pub_path, f"Regenerated public key for {label}")
+        return priv_obj, pub_obj
+
     def ensure_initialized(self) -> dict[str, Any]:
         """Idempotently initialize keys directory, CNSA 2.0 keypairs, and self-healing DB DEK."""
         os.makedirs(self.keys_dir, mode=0o700, exist_ok=True)
         try:
             os.chmod(self.keys_dir, 0o700)
+            if os.geteuid() == 0:
+                os.chown(self.keys_dir, 0, 0)
         except OSError:
             pass
 
         # 1a. Classical X25519 KEM keypair (always retained for backward-compatible unwrapping)
-        if os.path.isfile(self.kem_cl_priv_path):
-            with open(self.kem_cl_priv_path, "rb") as f:
-                self._kem_cl_priv = load_pem_private_key(f.read(), password=None)
-            self._kem_cl_pub = self._kem_cl_priv.public_key()
-        else:
-            self._kem_cl_priv = x25519.X25519PrivateKey.generate()
-            self._kem_cl_pub = self._kem_cl_priv.public_key()
-            _atomic_write_bytes(
-                self.kem_cl_priv_path,
-                self._kem_cl_priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
-                mode=0o600,
-            )
-            _atomic_write_bytes(
-                self.kem_cl_pub_path,
-                self._kem_cl_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
-                mode=0o644,
-            )
+        self._kem_cl_priv, self._kem_cl_pub = self._load_or_generate_kem_keypair(
+            self.kem_cl_priv_path, self.kem_cl_pub_path, x25519.X25519PrivateKey.generate, "X25519-KEM"
+        )
 
         # 1b. Classical X448 KEM keypair (224-bit classical defense-in-depth alongside ML-KEM-1024)
         if HAS_X448:
-            if os.path.isfile(self.kem_x448_priv_path):
-                with open(self.kem_x448_priv_path, "rb") as f:
-                    self._kem_x448_priv = load_pem_private_key(f.read(), password=None)
-                self._kem_x448_pub = self._kem_x448_priv.public_key()
-            else:
-                self._kem_x448_priv = x448.X448PrivateKey.generate()
-                self._kem_x448_pub = self._kem_x448_priv.public_key()
-                _atomic_write_bytes(
-                    self.kem_x448_priv_path,
-                    self._kem_x448_priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
-                    mode=0o600,
-                )
-                _atomic_write_bytes(
-                    self.kem_x448_pub_path,
-                    self._kem_x448_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
-                    mode=0o644,
-                )
+            self._kem_x448_priv, self._kem_x448_pub = self._load_or_generate_kem_keypair(
+                self.kem_x448_priv_path, self.kem_x448_pub_path, x448.X448PrivateKey.generate, "X448-KEM"
+            )
 
         # 2. Post-Quantum ML-KEM-1024 (NIST FIPS 203 Category 5 / NSA CNSA 2.0)
         if HAS_NATIVE_PQC:
-            if os.path.isfile(self.kem_pq_priv_path):
-                with open(self.kem_pq_priv_path, "rb") as f:
-                    self._kem_pq_priv = load_pem_private_key(f.read(), password=None)
-                self._kem_pq_pub = self._kem_pq_priv.public_key()
-            else:
-                self._kem_pq_priv = mlkem.MLKEM1024PrivateKey.generate()
-                self._kem_pq_pub = self._kem_pq_priv.public_key()
-                _atomic_write_bytes(
-                    self.kem_pq_priv_path,
-                    self._kem_pq_priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
-                    mode=0o600,
-                )
-                _atomic_write_bytes(
-                    self.kem_pq_pub_path,
-                    self._kem_pq_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
-                    mode=0o644,
-                )
+            self._kem_pq_priv, self._kem_pq_pub = self._load_or_generate_kem_keypair(
+                self.kem_pq_priv_path, self.kem_pq_pub_path, mlkem.MLKEM1024PrivateKey.generate, "ML-KEM-1024"
+            )
             self._kem_alg = (
                 "X448+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
                 if self._kem_x448_pub is not None
@@ -353,42 +441,82 @@ class SecurePCPQCVault:
             )
 
         # 3a. Primary Post-Quantum ML-DSA-87 (NIST FIPS 204 Category 5 / NSA CNSA 2.0)
-        if os.path.isfile(self.sig_priv_path):
+        sig_bak_path = self.sig_priv_path + ".bak"
+        if not os.path.isfile(self.sig_priv_path) and os.path.isfile(sig_bak_path):
             try:
-                with open(self.sig_priv_path, "rb") as f:
-                    self._sig_priv = load_pem_private_key(f.read(), password=None)
-                self._sig_pub = self._sig_priv.public_key()
-                self._sig_backend = "python"
-                if HAS_NATIVE_PQC and isinstance(self._sig_priv, mldsa.MLDSA87PrivateKey):
-                    self._sig_alg = "ML-DSA-87"
-                elif HAS_X448 and isinstance(self._sig_priv, ed448.Ed448PrivateKey):
-                    self._sig_alg = "Ed448"
-                else:
-                    self._sig_alg = "Ed25519"
+                with open(sig_bak_path, "rb") as f:
+                    _atomic_write_bytes(self.sig_priv_path, f.read(), mode=0o600)
+                self._record_heal("pqc_key_recovered_from_bak", self.sig_priv_path, "Restored signing key from .bak")
             except Exception:
-                # Key may have been generated by OpenSSL 3.5+ on a host without python cryptography >= 46
-                if self._ossl_caps.get("ml_dsa_87") and os.path.isfile(self.sig_pub_path):
-                    self._sig_priv = None
-                    self._sig_pub = None
-                    self._sig_backend = "openssl"
-                    self._sig_alg = "ML-DSA-87"
-                else:
-                    raise
-        else:
+                pass
+
+        sig_ready = False
+        if os.path.isfile(self.sig_priv_path):
+            for attempt_path, is_bak in ((self.sig_priv_path, False), (sig_bak_path, True)):
+                if not os.path.isfile(attempt_path):
+                    continue
+                try:
+                    with open(attempt_path, "rb") as f:
+                        raw_sig = f.read()
+                    self._sig_priv = load_pem_private_key(raw_sig, password=None)
+                    self._sig_pub = self._sig_priv.public_key()
+                    self._sig_backend = "python"
+                    if HAS_NATIVE_PQC and isinstance(self._sig_priv, mldsa.MLDSA87PrivateKey):
+                        self._sig_alg = "ML-DSA-87"
+                    elif HAS_X448 and isinstance(self._sig_priv, ed448.Ed448PrivateKey):
+                        self._sig_alg = "Ed448"
+                    else:
+                        self._sig_alg = "Ed25519"
+                    if is_bak:
+                        _atomic_write_bytes(self.sig_priv_path, raw_sig, mode=0o600)
+                        self._record_heal("pqc_key_recovered_from_bak", self.sig_priv_path, "Recovered signing key from .bak")
+                    elif not os.path.isfile(sig_bak_path):
+                        _atomic_write_bytes(sig_bak_path, raw_sig, mode=0o600)
+                    if not os.path.isfile(self.sig_pub_path):
+                        _atomic_write_bytes(
+                            self.sig_pub_path,
+                            self._sig_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
+                            mode=0o644,
+                        )
+                        self._record_heal("pqc_pubkey_regenerated", self.sig_pub_path, "Regenerated signing public key")
+                    sig_ready = True
+                    break
+                except Exception:
+                    # Key may have been generated by OpenSSL 3.5+ on a host without python cryptography >= 46
+                    if self._ossl_caps.get("ml_dsa_87"):
+                        if is_bak and attempt_path != self.sig_priv_path:
+                            with open(attempt_path, "rb") as f_b:
+                                _atomic_write_bytes(self.sig_priv_path, f_b.read(), mode=0o600)
+                        if os.path.isfile(self.sig_pub_path) or _openssl_regen_pub(self.sig_priv_path, self.sig_pub_path):
+                            try:
+                                probe_sig = _openssl_sign(self.sig_priv_path, b"securepc-pqc-key-check")
+                                _openssl_verify(self.sig_pub_path, probe_sig, b"securepc-pqc-key-check")
+                                if not os.path.isfile(sig_bak_path):
+                                    with open(self.sig_priv_path, "rb") as f_p:
+                                        _atomic_write_bytes(sig_bak_path, f_p.read(), mode=0o600)
+                                self._sig_priv = None
+                                self._sig_pub = None
+                                self._sig_backend = "openssl"
+                                self._sig_alg = "ML-DSA-87"
+                                sig_ready = True
+                                break
+                            except Exception:
+                                pass
+            if not sig_ready:
+                qpath = self._quarantine_corrupt_file(self.sig_priv_path, "corrupt_sig_key")
+                self._record_heal("pqc_key_quarantined_reseeded", self.sig_priv_path, f"Quarantined unreadable signing key to {qpath}")
+
+        if not sig_ready:
             if HAS_NATIVE_PQC:
                 self._sig_priv = mldsa.MLDSA87PrivateKey.generate()
                 self._sig_pub = self._sig_priv.public_key()
                 self._sig_backend = "python"
                 self._sig_alg = "ML-DSA-87"
-                _atomic_write_bytes(
+                _write_keypair_with_backup(
                     self.sig_priv_path,
                     self._sig_priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
-                    mode=0o600,
-                )
-                _atomic_write_bytes(
                     self.sig_pub_path,
                     self._sig_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
-                    mode=0o644,
                 )
             elif self._ossl_caps.get("ml_dsa_87"):
                 _openssl_gen_keypair("ML-DSA-87", self.sig_priv_path, self.sig_pub_path)
@@ -401,46 +529,97 @@ class SecurePCPQCVault:
                 self._sig_pub = self._sig_priv.public_key()
                 self._sig_backend = "python"
                 self._sig_alg = "Ed448" if HAS_X448 else "Ed25519"
-                _atomic_write_bytes(
+                _write_keypair_with_backup(
                     self.sig_priv_path,
                     self._sig_priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
-                    mode=0o600,
-                )
-                _atomic_write_bytes(
                     self.sig_pub_path,
                     self._sig_pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
-                    mode=0o644,
                 )
 
         # 3b. Secondary Stateless Hash-Based SLH-DSA-SHA2-256f (NIST FIPS 205 Category 5, zero lattice assumptions)
         self._slh_active = False
         if self._ossl_caps.get("slh_dsa_sha2_256f"):
             try:
+                if not os.path.isfile(self.slh_priv_path) and os.path.isfile(self.slh_priv_path + ".bak"):
+                    with open(self.slh_priv_path + ".bak", "rb") as f_sb:
+                        _atomic_write_bytes(self.slh_priv_path, f_sb.read(), mode=0o600)
+                    self._record_heal("pqc_key_recovered_from_bak", self.slh_priv_path, "Restored SLH-DSA key from .bak")
+                if os.path.isfile(self.slh_priv_path) and not os.path.isfile(self.slh_pub_path):
+                    _openssl_regen_pub(self.slh_priv_path, self.slh_pub_path)
                 if not (os.path.isfile(self.slh_priv_path) and os.path.isfile(self.slh_pub_path)):
                     _openssl_gen_keypair("SLH-DSA-SHA2-256f", self.slh_priv_path, self.slh_pub_path)
+                elif not os.path.isfile(self.slh_priv_path + ".bak"):
+                    with open(self.slh_priv_path, "rb") as f_sp:
+                        _atomic_write_bytes(self.slh_priv_path + ".bak", f_sp.read(), mode=0o600)
                 self._slh_active = True
             except Exception:
                 self._slh_active = False
 
-        # 4. Ensure SQLCipher 256-bit DEK envelope exists (self-heal from .bak if primary missing/corrupt)
-        if not os.path.isfile(self.dek_envelope_path):
-            if os.path.isfile(self.dek_envelope_path + ".bak"):
-                self._heal_envelope_from_backup(self.dek_envelope_path, expected_purpose="SecurePC-DB-DEK-v2")
-            else:
-                dek = secrets.token_bytes(32)
-                env = self.wrap_secret(dek, purpose="SecurePC-DB-DEK-v2")
-                _write_json_with_backup(self.dek_envelope_path, env, mode=0o600)
-        elif not os.path.isfile(self.dek_envelope_path + ".bak"):
-            # Seed missing .bak shadow copy from verified primary envelope
-            try:
-                with open(self.dek_envelope_path, "r", encoding="utf-8") as f:
-                    env = json.load(f)
-                self.unwrap_secret(env, expected_purpose="SecurePC-DB-DEK-v2")
-                _write_json_with_backup(self.dek_envelope_path, env, mode=0o600)
-            except Exception:
-                pass
+        # 4. Ensure SQLCipher 256-bit DEK envelope exists and unwraps cleanly (self-heal from .bak or AEAD recovery)
+        self._ensure_dek_envelope_healthy()
 
         return self.get_status()
+
+    def _ensure_dek_envelope_healthy(self) -> None:
+        """Verify, recover from .bak, AEAD-resign after signing key rotation, or re-seed the DB DEK envelope."""
+        bak_path = self.dek_envelope_path + ".bak"
+        if not os.path.isfile(self.dek_envelope_path):
+            if os.path.isfile(bak_path):
+                try:
+                    self._heal_envelope_from_backup(self.dek_envelope_path, expected_purpose="SecurePC-DB-DEK-v2")
+                    return
+                except Exception:
+                    pass
+            dek = secrets.token_bytes(32)
+            env = self.wrap_secret(dek, purpose="SecurePC-DB-DEK-v2")
+            _write_json_with_backup(self.dek_envelope_path, env, mode=0o600)
+            return
+
+        # Primary exists: verify it unwraps cleanly; if not, try .bak, then AEAD-authenticated key recovery
+        try:
+            with open(self.dek_envelope_path, "r", encoding="utf-8") as f:
+                env = json.load(f)
+            dek = self.unwrap_secret(env, expected_purpose="SecurePC-DB-DEK-v2")
+            if len(dek) != 32:
+                raise ValueError("Invalid DEK length")
+            if not os.path.isfile(bak_path):
+                _write_json_with_backup(self.dek_envelope_path, env, mode=0o600)
+                self._record_heal("pqc_dek_bak_seeded", bak_path, "Seeded missing DEK .bak shadow envelope")
+            return
+        except Exception:
+            if os.path.isfile(bak_path):
+                try:
+                    self._heal_envelope_from_backup(self.dek_envelope_path, expected_purpose="SecurePC-DB-DEK-v2")
+                    return
+                except Exception:
+                    pass
+            # If signing key was rotated/regenerated on an OS stack change, try KEM + AES-256-GCM AEAD tag recovery
+            for cand in (self.dek_envelope_path, bak_path):
+                if not os.path.isfile(cand):
+                    continue
+                try:
+                    with open(cand, "r", encoding="utf-8") as f:
+                        cand_env = json.load(f)
+                    dek = self.unwrap_secret(cand_env, expected_purpose="SecurePC-DB-DEK-v2", verify_signature=False)
+                    if len(dek) == 32:
+                        rewrapped = self.wrap_secret(dek, purpose="SecurePC-DB-DEK-v2")
+                        _write_json_with_backup(self.dek_envelope_path, rewrapped, mode=0o600)
+                        self._record_heal(
+                            "pqc_dek_resigned_via_kem_aead",
+                            self.dek_envelope_path,
+                            "Recovered 256-bit DEK via KEM+AES-256-GCM AEAD and re-signed with active PQC signing key",
+                        )
+                        return
+                except Exception:
+                    continue
+            # Both primary and .bak are irrecoverably corrupted: quarantine and mint fresh DEK
+            qpath = self._quarantine_corrupt_file(self.dek_envelope_path, "corrupt_dek")
+            if os.path.isfile(bak_path):
+                self._quarantine_corrupt_file(bak_path, "corrupt_dek_bak")
+            dek = secrets.token_bytes(32)
+            env = self.wrap_secret(dek, purpose="SecurePC-DB-DEK-v2")
+            _write_json_with_backup(self.dek_envelope_path, env, mode=0o600)
+            self._record_heal("pqc_dek_quarantined_reseeded", self.dek_envelope_path, f"Quarantined corrupt DEK to {qpath} and minted new DEK")
 
     def _ensure_loaded(self) -> None:
         if self._kem_cl_priv is None or (self._sig_priv is None and self._sig_backend != "openssl"):
@@ -544,14 +723,20 @@ class SecurePCPQCVault:
         envelope["signature"] = _b64e(sig)
         return envelope
 
-    def unwrap_secret(self, envelope: dict[str, Any], expected_purpose: Optional[str] = None) -> bytes:
+    def unwrap_secret(
+        self,
+        envelope: dict[str, Any],
+        expected_purpose: Optional[str] = None,
+        verify_signature: bool = True,
+    ) -> bytes:
         """Verify ML-DSA-87 signature and unwrap secret via Hybrid ML-KEM-1024 + X448/X25519."""
         self._ensure_loaded()
-        sig_b64 = envelope.get("signature", "")
-        if not sig_b64:
-            raise ValueError("Missing PQC envelope signature")
         body = {k: v for k, v in envelope.items() if k != "signature"}
-        self.verify_bytes(_b64d(sig_b64), _canonical_json(body))
+        if verify_signature:
+            sig_b64 = envelope.get("signature", "")
+            if not sig_b64:
+                raise ValueError("Missing PQC envelope signature")
+            self.verify_bytes(_b64d(sig_b64), _canonical_json(body))
 
         purpose = str(body.get("purpose", ""))
         if expected_purpose and purpose != expected_purpose:
@@ -570,9 +755,12 @@ class SecurePCPQCVault:
 
         mlkem_ct_b64 = body.get("mlkem1024_ct", "")
         if mlkem_ct_b64:
-            if self._kem_pq_priv is None:
-                raise RuntimeError("ML-KEM-1024 ciphertext present but host lacks native ML-KEM support")
-            ss_pq = self._kem_pq_priv.decapsulate(_b64d(mlkem_ct_b64))
+            if self._kem_pq_priv is not None:
+                ss_pq = self._kem_pq_priv.decapsulate(_b64d(mlkem_ct_b64))
+            elif self._ossl_caps.get("ml_kem_1024") and os.path.isfile(self.kem_pq_priv_path):
+                ss_pq = _openssl_decap(self.kem_pq_priv_path, _b64d(mlkem_ct_b64))
+            else:
+                raise RuntimeError("ML-KEM-1024 ciphertext present but host lacks native/OpenSSL ML-KEM support")
             ikm = ss_pq + ss_cl
         else:
             ikm = ss_cl
@@ -727,6 +915,67 @@ class SecurePCPQCVault:
                 return f.read()
         return ""
 
+    def heal_vault(self) -> list[dict[str, Any]]:
+        """
+        Comprehensive cross-distro PQC Vault self-healer:
+          - Repairs directory/file ownership (root:root) & permissions (0700 dir, 0600 secrets, 0644 .pub)
+          - Recovers/seeds .key.bak shadow backups and regenerates missing/corrupt .pub keys
+          - Recovers/seeds db-dek.pqc.json & vt-api.pqc.json shadow envelopes
+        """
+        actions: list[dict[str, Any]] = []
+        before_idx = len(self.self_heal_events)
+        os.makedirs(self.keys_dir, mode=0o700, exist_ok=True)
+        d_st = os.stat(self.keys_dir)
+        if stat.S_IMODE(d_st.st_mode) != 0o700:
+            os.chmod(self.keys_dir, 0o700)
+            actions.append({"component": "pqc_vault", "action": "chmod_0700", "target": self.keys_dir, "ok": True})
+        if os.geteuid() == 0 and (d_st.st_uid != 0 or d_st.st_gid != 0):
+            os.chown(self.keys_dir, 0, 0)
+            actions.append({"component": "pqc_vault", "action": "chown_root", "target": self.keys_dir, "ok": True})
+
+        # Reset cached objects to force full on-disk verification & recovery
+        self._kem_cl_priv = None
+        self._sig_priv = None
+        self.ensure_initialized()
+
+        for fn in sorted(os.listdir(self.keys_dir)):
+            fp = os.path.join(self.keys_dir, fn)
+            if not os.path.isfile(fp):
+                continue
+            f_st = os.stat(fp)
+            f_mode = stat.S_IMODE(f_st.st_mode)
+            if fn.endswith((".key", ".pqc.json", ".bak")) and (f_mode & 0o077):
+                os.chmod(fp, 0o600)
+                actions.append({"component": "pqc_vault", "action": "chmod_0600", "target": fp, "ok": True})
+            elif fn.endswith(".pub") and f_mode != 0o644:
+                os.chmod(fp, 0o644)
+                actions.append({"component": "pqc_vault", "action": "chmod_0644", "target": fp, "ok": True})
+            if os.geteuid() == 0 and (f_st.st_uid != 0 or f_st.st_gid != 0):
+                os.chown(fp, 0, 0)
+                actions.append({"component": "pqc_vault", "action": "chown_root", "target": fp, "ok": True})
+
+        # Verify DEK unwrap & .bak shadow copy
+        _ = self.get_db_dek()
+        if os.path.isfile(self.dek_envelope_path) and not os.path.isfile(self.dek_envelope_path + ".bak"):
+            shutil.copy2(self.dek_envelope_path, self.dek_envelope_path + ".bak")
+            os.chmod(self.dek_envelope_path + ".bak", 0o600)
+            actions.append({
+                "component": "pqc_vault",
+                "action": "reseeded_dek_bak",
+                "target": self.dek_envelope_path + ".bak",
+                "ok": True,
+            })
+
+        for ev in self.self_heal_events[before_idx:]:
+            actions.append({
+                "component": "pqc_vault",
+                "action": ev.get("action", "pqc_healed"),
+                "target": ev.get("path", self.keys_dir),
+                "detail": ev.get("detail", ""),
+                "ok": True,
+            })
+        return actions
+
     def get_status(self) -> dict[str, Any]:
         dek_created = ""
         dek_alg = self._kem_alg
@@ -775,10 +1024,8 @@ class SecurePCPQCVault:
 
 
 def verify_signed_bundle_offline(bundle_path: str, sig_path: str, pubkey_pem_path: str) -> tuple[bool, str]:
-    """Standalone offline verification of an ML-DSA-87 signed forensic export."""
+    """Standalone offline verification of an ML-DSA-87 / Ed448 / Ed25519 signed forensic export."""
     try:
-        with open(pubkey_pem_path, "rb") as f:
-            pub = load_pem_public_key(f.read())
         with open(bundle_path, "rb") as f:
             data = f.read()
         with open(sig_path, "r", encoding="utf-8") as f:
@@ -787,7 +1034,18 @@ def verify_signed_bundle_offline(bundle_path: str, sig_path: str, pubkey_pem_pat
         if sig_doc.get("sha512") != digest:
             return False, "SHA-512 content digest mismatch"
         sig_payload = {k: v for k, v in sig_doc.items() if k != "signature"}
-        pub.verify(_b64d(sig_doc["signature"]), _canonical_json(sig_payload))
+        payload_bytes = _canonical_json(sig_payload)
+        sig_bytes = _b64d(sig_doc["signature"])
+        try:
+            with open(pubkey_pem_path, "rb") as f:
+                pub = load_pem_public_key(f.read())
+            pub.verify(sig_bytes, payload_bytes)
+        except Exception as py_exc:
+            caps = probe_openssl_pqc_capabilities()
+            if caps.get("ml_dsa_87"):
+                _openssl_verify(pubkey_pem_path, sig_bytes, payload_bytes)
+            else:
+                raise py_exc
         return True, f"Verified ({sig_doc.get('algorithm', 'ML-DSA-87')} + SHA-512)"
     except Exception as exc:
         return False, f"Verification failed: {exc}"

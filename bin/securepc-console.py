@@ -394,7 +394,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, ipc_call("policy_files"))
             return
         if path == "/api/v1/db_verify":
-            self._send_json(200, ipc_call("db_verify", timeout=45.0))
+            self._send_json(200, ipc_call("db_verify", timeout=90.0))
             return
         if path == "/api/v1/privesc":
             params = {k: v[0] for k, v in qp.items() if k != "token" and v}

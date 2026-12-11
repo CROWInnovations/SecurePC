@@ -739,8 +739,10 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     fi
 
     _w=0
-    while [ "${_w}" -lt 30 ]; do
-        [ -S /run/securepc/control.sock ] && break
+    while [ "${_w}" -lt 225 ]; do
+        if [ -S /run/securepc/control.sock ] && /usr/bin/python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(1.0); s.connect("/run/securepc/control.sock"); s.close()' 2>/dev/null; then
+            break
+        fi
         sleep 0.2
         _w=$((_w + 1))
     done

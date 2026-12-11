@@ -1261,11 +1261,24 @@ def _check_crypto_and_self_heal(pqc_status: Optional[dict[str, Any]] = None) -> 
                 for fn in os.listdir(kdir):
                     if fn.endswith((".key", ".pqc.json", ".bak")):
                         fp = os.path.join(kdir, fn)
+                        if not os.path.isfile(fp):
+                            continue
                         fmode = stat.S_IMODE(os.stat(fp).st_mode)
                         if fmode & 0o077:
                             issues.append(f"{fn} mode {oct(fmode)} (expected 0600)")
+                    if fn.endswith(".key") and not os.path.isfile(os.path.join(kdir, fn + ".bak")):
+                        issues.append(f"{fn}.bak shadow backup missing")
                 if os.path.isfile(os.path.join(kdir, "db-dek.pqc.json")) and not os.path.isfile(os.path.join(kdir, "db-dek.pqc.json.bak")):
                     issues.append("db-dek.pqc.json.bak shadow backup missing")
+                ev_db = "/var/log/securepc/events.db"
+                if os.path.isfile(ev_db) and os.path.getsize(ev_db) >= 16:
+                    try:
+                        import securepc_db as _sdb
+
+                        if _sdb._find_sqlcipher_library() and _sdb.SecurePCForensicDB._is_plaintext_sqlite_file(ev_db):
+                            issues.append("events.db is unencrypted plaintext SQLite (eligible for SQLCipher auto-encryption)")
+                    except Exception:
+                        pass
         except PermissionError:
             return {
                 "status": "PASS",

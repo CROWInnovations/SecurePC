@@ -2748,19 +2748,48 @@ def main():
 
     # Initialize PQC Cryptographic Vault, Encrypted SQLCipher DB & Unix IPC Hub
     global pqc_vault, forensic_db, ipc_server
-    if HAS_V2_FORENSICS:
-        try:
-            pqc_vault = SecurePCPQCVault(keys_dir=os.path.join(VAR_LIB_DIR, "keys"))
+    _db_recover_lock = threading.Lock()
+
+    def _recover_or_open_forensic_db():
+        global pqc_vault, forensic_db, ipc_server
+        if not HAS_V2_FORENSICS:
+            return None
+        with _db_recover_lock:
+            target_db_path = os.path.join(LOG_DIR_VAR, "events.db")
+            if (
+                forensic_db is not None
+                and getattr(forensic_db, "_conn", None) is not None
+                and os.path.isfile(target_db_path)
+            ):
+                return forensic_db
+            if forensic_db is not None:
+                try:
+                    forensic_db.close()
+                except Exception:
+                    pass
+                forensic_db = None
+            if pqc_vault is None:
+                pqc_vault = SecurePCPQCVault(keys_dir=os.path.join(VAR_LIB_DIR, "keys"))
             pqc_vault.ensure_initialized()
             forensic_db = SecurePCForensicDB(
-                db_path=os.path.join(LOG_DIR_VAR, "events.db"),
+                db_path=target_db_path,
                 vault=pqc_vault,
             )
+            if ipc_server is not None:
+                ipc_server.vault = pqc_vault
+                ipc_server.db = forensic_db
+                if getattr(ipc_server, "_remediate_mgr", None) is not None:
+                    ipc_server._remediate_mgr.vault = pqc_vault
+            return forensic_db
+
+    if HAS_V2_FORENSICS:
+        try:
+            _recover_or_open_forensic_db()
         except Exception as _db_exc:
             sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
             forensic_db = None
         try:
-            ver_str = "2.4.1"
+            ver_str = "2.4.2"
             for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
                 if os.path.isfile(vf):
                     ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str
@@ -2775,6 +2804,7 @@ def main():
                 unread_log_path=UNREAD_LOG_VAR,
                 unread_non_us_path=UNREAD_NON_US_VAR,
                 version=ver_str,
+                db_recover_callback=_recover_or_open_forensic_db,
                 status_callback=lambda: {
                     "backend": get_active_firewall_backend(),
                     "nfqueue_dpi": daemon_cfg.get("ENABLE_NFQUEUE_DPI", True),

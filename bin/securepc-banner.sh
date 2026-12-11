@@ -29,7 +29,7 @@ print_securepc_banner() {
         SPC_RST='\033[0m'
     fi
 
-    _spc_ver="${SECUREPC_VERSION:-2.4.1}"
+    _spc_ver="${SECUREPC_VERSION:-2.4.2}"
     _spc_cols=100
     if [ -n "${SECUREPC_BANNER_WIDTH:-}" ]; then
         _spc_cols="${SECUREPC_BANNER_WIDTH:-100}"
