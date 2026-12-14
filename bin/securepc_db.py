@@ -371,48 +371,55 @@ class SQLCipherConnection:
                 lock.release()
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        stmt = ctypes.c_void_p()
-        sql_b = sql.encode("utf-8")
-        rc = self._lib.sqlite3_prepare_v2(self._db, sql_b, len(sql_b), ctypes.byref(stmt), None)
-        if rc != SQLITE_OK or not stmt:
-            raise RuntimeError(f"SQLCipher prepare failed ({rc}): {self._errmsg()}")
-        rows: list[dict[str, Any]] = []
+        lock = getattr(self, "_conn_lock", None)
+        if lock is not None:
+            lock.acquire()
         try:
-            self._bind_params(stmt, params)
-            col_cnt = self._lib.sqlite3_column_count(stmt)
-            col_names = [
-                (self._lib.sqlite3_column_name(stmt, i) or f"c{i}".encode()).decode("utf-8", errors="replace")
-                for i in range(col_cnt)
-            ]
-            while True:
-                rc = self._lib.sqlite3_step(stmt)
-                if rc == SQLITE_ROW:
-                    rec = {}
-                    for i, name in enumerate(col_names):
-                        ctype = self._lib.sqlite3_column_type(stmt, i)
-                        if ctype == SQLITE_NULL:
-                            rec[name] = None
-                        elif ctype == SQLITE_INTEGER:
-                            rec[name] = int(self._lib.sqlite3_column_int64(stmt, i))
-                        elif ctype == SQLITE_FLOAT:
-                            rec[name] = float(self._lib.sqlite3_column_double(stmt, i))
-                        elif ctype == SQLITE_BLOB:
-                            ptr = self._lib.sqlite3_column_blob(stmt, i)
-                            nbytes = self._lib.sqlite3_column_bytes(stmt, i)
-                            rec[name] = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
-                        else:
-                            ptr = self._lib.sqlite3_column_text(stmt, i)
-                            nbytes = self._lib.sqlite3_column_bytes(stmt, i)
-                            raw = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
-                            rec[name] = raw.decode("utf-8", errors="replace")
-                    rows.append(rec)
-                elif rc == SQLITE_DONE:
-                    break
-                else:
-                    raise RuntimeError(f"SQLCipher step failed ({rc}): {self._errmsg()}")
+            stmt = ctypes.c_void_p()
+            sql_b = sql.encode("utf-8")
+            rc = self._lib.sqlite3_prepare_v2(self._db, sql_b, len(sql_b), ctypes.byref(stmt), None)
+            if rc != SQLITE_OK or not stmt:
+                raise RuntimeError(f"SQLCipher prepare failed ({rc}): {self._errmsg()}")
+            rows: list[dict[str, Any]] = []
+            try:
+                self._bind_params(stmt, params)
+                col_cnt = self._lib.sqlite3_column_count(stmt)
+                col_names = [
+                    (self._lib.sqlite3_column_name(stmt, i) or f"c{i}".encode()).decode("utf-8", errors="replace")
+                    for i in range(col_cnt)
+                ]
+                while True:
+                    rc = self._lib.sqlite3_step(stmt)
+                    if rc == SQLITE_ROW:
+                        rec = {}
+                        for i, name in enumerate(col_names):
+                            ctype = self._lib.sqlite3_column_type(stmt, i)
+                            if ctype == SQLITE_NULL:
+                                rec[name] = None
+                            elif ctype == SQLITE_INTEGER:
+                                rec[name] = int(self._lib.sqlite3_column_int64(stmt, i))
+                            elif ctype == SQLITE_FLOAT:
+                                rec[name] = float(self._lib.sqlite3_column_double(stmt, i))
+                            elif ctype == SQLITE_BLOB:
+                                ptr = self._lib.sqlite3_column_blob(stmt, i)
+                                nbytes = self._lib.sqlite3_column_bytes(stmt, i)
+                                rec[name] = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
+                            else:
+                                ptr = self._lib.sqlite3_column_text(stmt, i)
+                                nbytes = self._lib.sqlite3_column_bytes(stmt, i)
+                                raw = ctypes.string_at(ptr, nbytes) if ptr and nbytes > 0 else b""
+                                rec[name] = raw.decode("utf-8", errors="replace")
+                        rows.append(rec)
+                    elif rc == SQLITE_DONE:
+                        break
+                    else:
+                        raise RuntimeError(f"SQLCipher step failed ({rc}): {self._errmsg()}")
+            finally:
+                self._lib.sqlite3_finalize(stmt)
+            return rows
         finally:
-            self._lib.sqlite3_finalize(stmt)
-        return rows
+            if lock is not None:
+                lock.release()
 
     def rekey(self, new_key_hex: str) -> None:
         self._finalize_cached_stmts()
@@ -1173,14 +1180,25 @@ class SecurePCForensicDB:
                     errors.append(f"Checkpoint #{cp['id']}: invalid {cp['sig_algorithm']} signature")
                     break
 
-                # Verify live rows still present (rows older than retention pruning may be absent)
+                # Verify live rows still present (flag unauthorized row deletions while allowing monotonic retention pruning below min_retained_id)
+                bounds_q = self._conn.query("SELECT MIN(id) AS min_id, COUNT(*) AS cnt FROM events")
+                min_retained_id = int(bounds_q[0]["min_id"]) if (bounds_q and bounds_q[0].get("min_id") is not None) else None
                 ev_rows = self._conn.query(
                     "SELECT id, ts_iso, direction, scope, verdict, category, country_cc, proto, "
                     "src_ip, src_port, dst_ip, dst_port, domain, pid, binary, sha256, row_hash "
                     "FROM events WHERE id >= ? AND id <= ? ORDER BY id ASC",
                     (int(cp["first_event_id"]), int(cp["last_event_id"])),
                 )
-                if len(ev_rows) == int(cp["event_count"]):
+                first_id_cp = int(cp["first_event_id"])
+                last_id_cp = int(cp["last_event_id"])
+                exp_cnt_cp = int(cp["event_count"])
+                if min_retained_id is None:
+                    errors.append(f"Checkpoint #{cp['id']}: all event rows missing/deleted ({exp_cnt_cp} expected)")
+                    break
+                if first_id_cp >= min_retained_id and len(ev_rows) != exp_cnt_cp:
+                    errors.append(f"Checkpoint #{cp['id']}: unauthorized event deletion detected ({len(ev_rows)}/{exp_cnt_cp} rows present)")
+                    break
+                if len(ev_rows) == exp_cnt_cp:
                     h = hashlib.sha512()
                     for r in ev_rows:
                         recomputed = _compute_row_hash(r)
@@ -1192,6 +1210,19 @@ class SecurePCForensicDB:
                         break
                     if h.hexdigest() != cp["batch_merkle_sha512"]:
                         errors.append(f"Checkpoint #{cp['id']}: batch Merkle SHA-512 mismatch")
+                        break
+                    total_events_verified += len(ev_rows)
+                elif ev_rows:
+                    # Straddling retention-prune boundary checkpoint: verify remaining rows have valid hashes & no internal gaps
+                    exp_remaining = last_id_cp - min_retained_id + 1
+                    if len(ev_rows) != exp_remaining:
+                        errors.append(f"Checkpoint #{cp['id']}: internal row deletion detected ({len(ev_rows)}/{exp_remaining} post-retention rows)")
+                        break
+                    for r in ev_rows:
+                        if _compute_row_hash(r) != r["row_hash"]:
+                            errors.append(f"Event #{r['id']}: row content tampered (SHA-512 mismatch)")
+                            break
+                    if errors:
                         break
                     total_events_verified += len(ev_rows)
 
@@ -1254,8 +1285,14 @@ class SecurePCForensicDB:
                         expected_rh = _compute_row_hash(clean_r)
                         if had_nul or expected_rh != r["row_hash"]:
                             self._conn.execute(
-                                "UPDATE events SET domain = ?, binary = ?, row_hash = ? WHERE id = ?",
-                                (clean_r["domain"], clean_r["binary"], expected_rh, int(r["id"])),
+                                "UPDATE events SET ts_iso = ?, direction = ?, scope = ?, verdict = ?, category = ?, country_cc = ?, "
+                                "proto = ?, src_ip = ?, dst_ip = ?, domain = ?, binary = ?, sha256 = ?, row_hash = ? WHERE id = ?",
+                                (
+                                    clean_r["ts_iso"], clean_r["direction"], clean_r["scope"], clean_r["verdict"],
+                                    clean_r["category"], clean_r["country_cc"], clean_r["proto"], clean_r["src_ip"],
+                                    clean_r["dst_ip"], clean_r["domain"], clean_r["binary"], clean_r["sha256"],
+                                    expected_rh, int(r["id"]),
+                                ),
                             )
                             clean_r["row_hash"] = expected_rh
                             fixed_rows += 1
@@ -1605,7 +1642,7 @@ class SecurePCForensicDB:
     def list_hardening_snapshots(self, limit: int = 30) -> list[dict[str, Any]]:
         with self._lock:
             if not self._conn:
-                return {}
+                return []
             rows = self._conn.query(
                 "SELECT id, ts_iso, profile, score, grade, posture_fp, topology_fp, drift_count, regressions, healed_count, summary_json FROM hardening_snapshots ORDER BY id DESC LIMIT ?",
                 (max(1, min(int(limit), 200)),),
@@ -1628,11 +1665,16 @@ class SecurePCForensicDB:
             "iface", "domain", "cert_summary", "pid", "ppid", "user", "service",
             "software", "container_name", "binary", "sha256", "cmdline", "note",
         ]
+        from securepc_input_guard import neutralize_csv_cell
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
         writer.writeheader()
         for row in events:
-            writer.writerow(row)
+            safe_row = {
+                k: (neutralize_csv_cell(v) if isinstance(v, str) else v)
+                for k, v in row.items()
+            }
+            writer.writerow(safe_row)
         raw = buf.getvalue().encode("utf-8")
         vstat = self.vault.get_status()
         sig_payload = {

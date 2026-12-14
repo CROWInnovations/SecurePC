@@ -26,7 +26,8 @@ from securepc_world_atlas import get_city_geoip
 _TRACKER_LOCK = threading.RLock()
 _PREV_SOCKET_BYTES: dict[str, tuple[float, int, int]] = {}
 _NIC_META_CACHE: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
-_NEIGH_CACHE: tuple[float, dict[str, str], str] = (0.0, {}, "")
+_NEIGH_CACHE: tuple[float, dict[str, str], str, str] = (0.0, {}, "", "")
+_LISTEN_PORTS_CACHE: tuple[float, set[int]] = (0.0, set())
 
 _RE_SS_PROC = re.compile(r'\("([^"]+)",pid=(\d+),fd=\d+\)')
 _RE_BYTES_ACKED = re.compile(r"\bbytes_acked:(\d+)")
@@ -93,6 +94,8 @@ def probe_arp_and_gateway_mac(ttl: float = 10.0) -> tuple[dict[str, str], str, s
     """Return (ip_to_mac, default_iface, default_gateway_mac)."""
     global _NEIGH_CACHE
     now = time.time()
+    if (now - _NEIGH_CACHE[0]) < ttl and (_NEIGH_CACHE[1] or _NEIGH_CACHE[2]):
+        return dict(_NEIGH_CACHE[1]), _NEIGH_CACHE[2], _NEIGH_CACHE[3]
     ip_macs: dict[str, str] = {}
     gw_ip = ""
     gw_iface = ""
@@ -132,8 +135,8 @@ def probe_arp_and_gateway_mac(ttl: float = 10.0) -> tuple[dict[str, str], str, s
         pass
 
     gw_mac = ip_macs.get(gw_ip, "—")
-    _NEIGH_CACHE = (now, ip_macs, gw_mac)
-    return ip_macs, (gw_iface or "eth0"), gw_mac
+    _NEIGH_CACHE = (now, ip_macs, gw_iface, gw_mac)
+    return ip_macs, gw_iface, gw_mac
 
 
 def _split_ep(ep: str) -> tuple[str, int]:
@@ -150,11 +153,33 @@ def _split_ep(ep: str) -> tuple[str, int]:
     return (str(ip_obj) if ip_obj else h), (int(p) if p.isdigit() else 0)
 
 
+def _probe_listening_tcp_ports(ttl: float = 10.0) -> set[int]:
+    global _LISTEN_PORTS_CACHE
+    now = time.time()
+    if (now - _LISTEN_PORTS_CACHE[0]) < ttl:
+        return set(_LISTEN_PORTS_CACHE[1])
+    ports: set[int] = set()
+    try:
+        cp = subprocess.run(["ss", "-tlnH"], capture_output=True, text=True, timeout=1.5)
+        for ln in (cp.stdout or "").splitlines():
+            parts = ln.split()
+            if len(parts) >= 4:
+                _, p = _split_ep(parts[3])
+                if p > 0:
+                    ports.add(p)
+    except Exception:
+        pass
+    _LISTEN_PORTS_CACHE = (now, ports)
+    return set(ports)
+
+
 def collect_live_tcp_socket_transfers(lists_dir: Optional[str] = None) -> list[dict[str, Any]]:
     """Sample live Linux kernel `tcp_info` byte counters via `ss -tinp`."""
     nics = probe_nic_metadata()
-    ip_macs, def_if, gw_mac = probe_arp_and_gateway_mac()
-    if_disp = nics.get(def_if, {}).get("display", f"{def_if} (1 Gbps)")
+    ip_macs, raw_def_if, gw_mac = probe_arp_and_gateway_mac()
+    def_if = raw_def_if or next((k for k, v in nics.items() if v.get("operstate") == "up"), "") or next(iter(nics), "unknown")
+    if_disp = nics.get(def_if, {}).get("display", def_if or "unknown")
+    listen_ports = _probe_listening_tcp_ports()
     city_db = get_city_geoip(lists_dir)
 
     rows: list[dict[str, Any]] = []
@@ -218,18 +243,21 @@ def collect_live_tcp_socket_transfers(lists_dir: Optional[str] = None) -> list[d
         cc = "LAN" if is_lan else (geo.get("cc") or "—")
         city_state = "Local Subnet" if is_lan else (geo.get("city_state") or "")
 
+        is_inbound = (src_port in listen_ports) and (dst_port not in listen_ports or src_port < dst_port)
+        eff_port = src_port if is_inbound else dst_port
+
         rows.append({
             "ts_epoch": now,
             "ts_iso": ts_iso,
             "interface": def_if,
             "interface_display": if_disp,
-            "direction": "OUTBOUND",
+            "direction": "INBOUND" if is_inbound else "OUTBOUND",
             "process": proc,
             "service": proc,
             "pid": pid,
             "proto": "TCP",
-            "dst_port": dst_port,
-            "port_proto": f"{dst_port}/TCP",
+            "dst_port": eff_port,
+            "port_proto": f"{eff_port}/TCP",
             "domain": "—",
             "remote_ip": dst_ip,
             "cc": cc,

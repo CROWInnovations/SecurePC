@@ -220,24 +220,23 @@ def discover_dynamic_host_patterns(repo_root: Path) -> list[tuple[str, re.Patter
             if ifname == "lo":
                 continue
             ip_s = cidr.split("/", 1)[0].strip()
-            if fam == "inet" and ip_s not in SAFE_PUBLIC_OR_DOC_IPS:
+            if fam == "inet" and ip_s not in SAFE_PUBLIC_OR_DOC_IPS and not ifname.startswith(("docker", "br-", "veth", "virbr", "podman")):
                 rules.append(
                     (
                         f"Host Interface IPv4 ({ifname})",
                         re.compile(rb"(?<![0-9.])" + re.escape(ip_s.encode("ascii")) + rb"(?![0-9])"),
                     )
                 )
-                # For primary non-docker LAN NICs, also block the entire real /24 prefix (e.g. 192.168.10.x)
-                if not ifname.startswith(("docker", "br-", "veth", "virbr")):
-                    octs = ip_s.split(".")
-                    if len(octs) == 4:
-                        pfx24 = f"{octs[0]}.{octs[1]}.{octs[2]}."
-                        rules.append(
-                            (
-                                f"Host Local LAN /24 Subnet ({ifname})",
-                                re.compile(rb"(?<![0-9.])" + re.escape(pfx24.encode("ascii")) + rb"(?!0/(?:8|10|12|16)\b)[0-9]{1,3}\b"),
-                            )
+                # For primary non-container LAN NICs, also block the entire real /24 prefix (e.g. 192.168.10.x)
+                octs = ip_s.split(".")
+                if len(octs) == 4:
+                    pfx24 = f"{octs[0]}.{octs[1]}.{octs[2]}."
+                    rules.append(
+                        (
+                            f"Host Local LAN /24 Subnet ({ifname})",
+                            re.compile(rb"(?<![0-9.])" + re.escape(pfx24.encode("ascii")) + rb"(?!0/(?:8|10|12|16)\b)[0-9]{1,3}\b"),
                         )
+                    )
             elif fam == "inet6" and not ip_s.startswith(("::1", "fe80::")):
                 rules.append(
                     (

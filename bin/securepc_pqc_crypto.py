@@ -203,24 +203,70 @@ def _openssl_gen_keypair(alg: str, priv_path: str, pub_path: str) -> None:
             _write_keypair_with_backup(priv_path, f_priv.read(), pub_path, f_pub.read())
 
 
+def _shm_temp_dir(prefix: str) -> tempfile.TemporaryDirectory:
+    shm = "/dev/shm" if (os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)) else None
+    td = tempfile.TemporaryDirectory(prefix=prefix, dir=shm)
+    try:
+        os.chmod(td.name, 0o700)
+    except OSError:
+        pass
+    return td
+
+
+def _wipe_file_if_exists(path: str) -> None:
+    try:
+        if os.path.isfile(path) and not os.path.islink(path):
+            sz = os.path.getsize(path)
+            if sz > 0:
+                with open(path, "r+b") as wf:
+                    wf.write(b"\x00" * min(sz, 65536))
+                    wf.flush()
+    except Exception:
+        pass
+
+
+def _openssl_encap(pub_path: str) -> tuple[bytes, bytes]:
+    """OpenSSL 3.5+ ML-KEM-1024 encapsulation fallback (returns (shared_secret, ciphertext))."""
+    ossl = shutil.which("openssl") or "openssl"
+    with _shm_temp_dir("spc_encap_") as td:
+        ct_p = os.path.join(td, "ct.bin")
+        ss_p = os.path.join(td, "ss.bin")
+        try:
+            cp = subprocess.run(
+                [ossl, "pkeyutl", "-encap", "-pubin", "-inkey", pub_path, "-out", ct_p, "-secret", ss_p],
+                capture_output=True,
+                timeout=15.0,
+                check=False,
+            )
+            if cp.returncode != 0 or not (os.path.isfile(ct_p) and os.path.isfile(ss_p)):
+                raise RuntimeError(f"OpenSSL pkeyutl encap failed: {cp.stderr.decode('utf-8', errors='replace').strip()}")
+            with open(ss_p, "rb") as f_ss, open(ct_p, "rb") as f_ct:
+                return f_ss.read(), f_ct.read()
+        finally:
+            _wipe_file_if_exists(ss_p)
+
+
 def _openssl_decap(priv_path: str, ct_bytes: bytes) -> bytes:
     """OpenSSL 3.5+ ML-KEM-1024 decapsulation fallback when python3-cryptography < 46."""
     ossl = shutil.which("openssl") or "openssl"
-    with tempfile.TemporaryDirectory(prefix="spc_decap_") as td:
+    with _shm_temp_dir("spc_decap_") as td:
         ct_p = os.path.join(td, "ct.bin")
         ss_p = os.path.join(td, "ss.bin")
-        with open(ct_p, "wb") as f:
-            f.write(ct_bytes)
-        cp = subprocess.run(
-            [ossl, "pkeyutl", "-decap", "-inkey", priv_path, "-in", ct_p, "-out", ss_p],
-            capture_output=True,
-            timeout=15.0,
-            check=False,
-        )
-        if cp.returncode != 0 or not os.path.isfile(ss_p):
-            raise RuntimeError(f"OpenSSL pkeyutl decap failed: {cp.stderr.decode('utf-8', errors='replace').strip()}")
-        with open(ss_p, "rb") as f:
-            return f.read()
+        try:
+            with open(ct_p, "wb") as f:
+                f.write(ct_bytes)
+            cp = subprocess.run(
+                [ossl, "pkeyutl", "-decap", "-inkey", priv_path, "-in", ct_p, "-out", ss_p],
+                capture_output=True,
+                timeout=15.0,
+                check=False,
+            )
+            if cp.returncode != 0 or not os.path.isfile(ss_p):
+                raise RuntimeError(f"OpenSSL pkeyutl decap failed: {cp.stderr.decode('utf-8', errors='replace').strip()}")
+            with open(ss_p, "rb") as f:
+                return f.read()
+        finally:
+            _wipe_file_if_exists(ss_p)
 
 
 def _openssl_sign(priv_path: str, payload: bytes) -> bytes:
@@ -267,10 +313,10 @@ def _compute_tier_label(has_native: bool, ossl_caps: dict[str, Any]) -> tuple[st
         return "CNSA-2.0-FULL-DUAL", True
     if has_native:
         return "CNSA-2.0-NATIVE", True
-    if ossl_caps.get("ml_dsa_87") and ossl_caps.get("slh_dsa_sha2_256f"):
+    if ossl_caps.get("ml_kem_1024") and ossl_caps.get("ml_dsa_87") and ossl_caps.get("slh_dsa_sha2_256f"):
         return "CNSA-2.0-OPENSSL", True
-    if ossl_caps.get("oqs_provider") and ossl_caps.get("ml_dsa_87"):
-        return "CNSA-2.0-OQS", True
+    if ossl_caps.get("ml_kem_1024") and ossl_caps.get("ml_dsa_87"):
+        return ("CNSA-2.0-OQS" if ossl_caps.get("oqs_provider") else "CNSA-2.0-OPENSSL"), True
     return "CLASSICAL-CNSA-1.0-FALLBACK", False
 
 
@@ -424,6 +470,7 @@ class SecurePCPQCVault:
             )
 
         # 2. Post-Quantum ML-KEM-1024 (NIST FIPS 203 Category 5 / NSA CNSA 2.0)
+        self._kem_backend = "python"
         if HAS_NATIVE_PQC:
             self._kem_pq_priv, self._kem_pq_pub = self._load_or_generate_kem_keypair(
                 self.kem_pq_priv_path, self.kem_pq_pub_path, mlkem.MLKEM1024PrivateKey.generate, "ML-KEM-1024"
@@ -433,9 +480,38 @@ class SecurePCPQCVault:
                 if self._kem_x448_pub is not None
                 else "X25519+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
             )
+        elif self._ossl_caps.get("ml_kem_1024"):
+            self._kem_pq_priv = None
+            self._kem_pq_pub = None
+            try:
+                if not os.path.isfile(self.kem_pq_priv_path) and os.path.isfile(self.kem_pq_priv_path + ".bak"):
+                    with open(self.kem_pq_priv_path + ".bak", "rb") as f_kb:
+                        _atomic_write_bytes(self.kem_pq_priv_path, f_kb.read(), mode=0o600)
+                if os.path.isfile(self.kem_pq_priv_path) and not os.path.isfile(self.kem_pq_pub_path):
+                    _openssl_regen_pub(self.kem_pq_priv_path, self.kem_pq_pub_path)
+                if not (os.path.isfile(self.kem_pq_priv_path) and os.path.isfile(self.kem_pq_pub_path)):
+                    _openssl_gen_keypair("ML-KEM-1024", self.kem_pq_priv_path, self.kem_pq_pub_path)
+                # Verify OpenSSL ML-KEM-1024 round-trip before enabling
+                ss_e, ct_e = _openssl_encap(self.kem_pq_pub_path)
+                ss_d = _openssl_decap(self.kem_pq_priv_path, ct_e)
+                if len(ss_e) == 32 and ss_e == ss_d:
+                    self._kem_backend = "openssl"
+                    self._kem_alg = (
+                        "X448+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
+                        if self._kem_x448_pub is not None
+                        else "X25519+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
+                    )
+                else:
+                    raise RuntimeError("OpenSSL ML-KEM-1024 round-trip check failed")
+            except Exception:
+                self._kem_backend = "classical"
+                self._kem_alg = (
+                    "X448-HKDF-SHA512-AES-256-GCM" if self._kem_x448_pub is not None else "X25519-HKDF-SHA512-AES-256-GCM"
+                )
         else:
             self._kem_pq_priv = None
             self._kem_pq_pub = None
+            self._kem_backend = "classical"
             self._kem_alg = (
                 "X448-HKDF-SHA512-AES-256-GCM" if self._kem_x448_pub is not None else "X25519-HKDF-SHA512-AES-256-GCM"
             )
@@ -688,23 +764,39 @@ class SecurePCPQCVault:
             mlkem_ct_b64 = _b64e(mlkem_ct)
             ikm = ss_pq + ss_cl
             alg = f"{cl_label}+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
+        elif getattr(self, "_kem_backend", "") == "openssl" and os.path.isfile(self.kem_pq_pub_path):
+            ss_pq, mlkem_ct = _openssl_encap(self.kem_pq_pub_path)
+            mlkem_ct_b64 = _b64e(mlkem_ct)
+            ikm = ss_pq + ss_cl
+            alg = f"{cl_label}+ML-KEM-1024-HKDF-SHA512-AES-256-GCM"
         else:
             ikm = ss_cl
             alg = f"{cl_label}-HKDF-SHA512-AES-256-GCM"
 
+        eph_pub_b64 = eph_x448_b64 or eph_x25519_b64
+        hkdf_info = f"pqc-hybrid-v2|{purpose}|{eph_pub_b64}|{mlkem_ct_b64}".encode("utf-8")
         kek = HKDF(
             algorithm=hashes.SHA512(),
             length=32,
             salt=salt,
-            info=purpose.encode("utf-8"),
+            info=hkdf_info,
         ).derive(ikm)
 
-        aad_obj = {"version": 2, "algorithm": alg, "purpose": purpose, "created_at": created_at}
+        aad_obj = {
+            "version": 2,
+            "kdf_v": 2,
+            "algorithm": alg,
+            "purpose": purpose,
+            "created_at": created_at,
+            "eph_pub": eph_pub_b64,
+            "mlkem1024_ct": mlkem_ct_b64,
+        }
         aad = _canonical_json(aad_obj)
         wrapped_ct = AESGCM(kek).encrypt(nonce, plaintext, aad)
 
         envelope: dict[str, Any] = {
             "version": 2,
+            "kdf_v": 2,
             "algorithm": alg,
             "sig_algorithm": self._sig_alg,
             "purpose": purpose,
@@ -768,19 +860,33 @@ class SecurePCPQCVault:
         salt = _b64d(body["hkdf_salt"])
         nonce = _b64d(body["aes256gcm_nonce"])
         ct = _b64d(body["ciphertext"])
+        if int(body.get("kdf_v") or 1) >= 2:
+            eph_pub_b64 = str(body.get("x448_ephemeral_pub") or body.get("x25519_ephemeral_pub") or "")
+            hkdf_info = f"pqc-hybrid-v2|{purpose}|{eph_pub_b64}|{mlkem_ct_b64}".encode("utf-8")
+            aad_obj = {
+                "version": body["version"],
+                "kdf_v": int(body["kdf_v"]),
+                "algorithm": body["algorithm"],
+                "purpose": purpose,
+                "created_at": body["created_at"],
+                "eph_pub": eph_pub_b64,
+                "mlkem1024_ct": mlkem_ct_b64,
+            }
+        else:
+            # Backward compatibility for v2.4.x / v3.0.1 envelopes already sealed on disk
+            hkdf_info = purpose.encode("utf-8")
+            aad_obj = {
+                "version": body["version"],
+                "algorithm": body["algorithm"],
+                "purpose": purpose,
+                "created_at": body["created_at"],
+            }
         kek = HKDF(
             algorithm=hashes.SHA512(),
             length=32,
             salt=salt,
-            info=purpose.encode("utf-8"),
+            info=hkdf_info,
         ).derive(ikm)
-
-        aad_obj = {
-            "version": body["version"],
-            "algorithm": body["algorithm"],
-            "purpose": purpose,
-            "created_at": body["created_at"],
-        }
         return AESGCM(kek).decrypt(nonce, ct, _canonical_json(aad_obj))
 
     def get_db_dek(self) -> bytes:

@@ -48,33 +48,45 @@ _GGUF_SCALAR_SIZES: dict[int, int] = {
     12: 8,  # FLOAT64
 }
 
-# GGML tensor type -> (block_elements, block_bytes) for common quantizations
+# GGML tensor type -> (block_elements, block_bytes) across classic, K-quant, I-quant (IQ*), BF16 & ternary (TQ*) types
 _GGML_TYPE_GEOM: dict[int, tuple[int, int]] = {
-    0: (1, 4),     # F32
-    1: (1, 2),     # F16
-    2: (32, 18),   # Q4_0
-    3: (32, 20),   # Q4_1
-    6: (32, 22),   # Q5_0
-    7: (32, 24),   # Q5_1
-    8: (32, 34),   # Q8_0
-    9: (32, 36),   # Q8_1
-    10: (256, 84), # Q2_K
-    11: (256, 110),# Q3_K
-    12: (256, 144),# Q4_K
-    13: (256, 176),# Q5_K
-    14: (256, 210),# Q6_K
-    15: (256, 292),# Q8_K
-    24: (1, 1),    # I8
-    25: (1, 2),    # I16
-    26: (1, 4),    # I32
-    27: (1, 8),    # I64
-    28: (1, 8),    # F64
-    30: (1, 2),    # BF16
+    0: (1, 4),      # F32
+    1: (1, 2),      # F16
+    2: (32, 18),    # Q4_0
+    3: (32, 20),    # Q4_1
+    6: (32, 22),    # Q5_0
+    7: (32, 24),    # Q5_1
+    8: (32, 34),    # Q8_0
+    9: (32, 36),    # Q8_1
+    10: (256, 84),  # Q2_K
+    11: (256, 110), # Q3_K
+    12: (256, 144), # Q4_K
+    13: (256, 176), # Q5_K
+    14: (256, 210), # Q6_K
+    15: (256, 292), # Q8_K
+    16: (256, 66),  # IQ2_XXS
+    17: (256, 74),  # IQ2_XS
+    18: (256, 98),  # IQ3_XXS
+    19: (256, 50),  # IQ1_S
+    20: (32, 18),   # IQ4_NL
+    21: (256, 110), # IQ3_S
+    22: (256, 82),  # IQ2_S
+    23: (256, 136), # IQ4_XS
+    24: (1, 1),     # I8
+    25: (1, 2),     # I16
+    26: (1, 4),     # I32
+    27: (1, 8),     # I64
+    28: (1, 8),     # F64
+    29: (256, 56),  # IQ1_M
+    30: (1, 2),     # BF16
+    34: (256, 54),  # TQ1_0
+    35: (256, 66),  # TQ2_0
+    39: (32, 17),   # MXFP4
 }
 
 _SSTI_DANGEROUS_RE = re.compile(
-    r"(__subclasses__|__globals__|__builtins__|__import__|__mro__|os\.popen|subprocess|"
-    r"cycler\.|joiner\.|lipsum\.|eval\s*\(|exec\s*\(|open\s*\(|system\s*\()",
+    r"(__subclasses__|__globals__|__builtins__|__import__|__mro__|__class__|os\.popen|subprocess|"
+    r"cycler\.|joiner\.|lipsum\.|\|\s*attr\s*\(|\\x5f\\x5f|eval\s*\(|exec\s*\(|open\s*\(|system\s*\()",
     re.I,
 )
 _PROMPT_HIJACK_RE = re.compile(
@@ -204,9 +216,10 @@ def scan_gguf_file(path: str) -> dict[str, Any]:
     fast_fingerprint = h_fp.hexdigest()
 
     alignment = 32
-    chat_template = ""
+    chat_templates: list[tuple[str, str, int, int, int]] = []
     kv_spans: list[tuple[str, int, int, int, int]] = []
     tensor_infos: list[tuple[str, list[int], int, int]] = []
+    unknown_ggml_types: set[int] = set()
     data_section_offset = 0
     max_tensor_end = 0
 
@@ -253,10 +266,10 @@ def scan_gguf_file(path: str) -> dict[str, Any]:
                 seen_keys.add(key)
                 vtype = cur.u32()
                 val_start = cur.tell()
-                want_str = key in (
+                is_tpl_key = (key == "tokenizer.chat_template" or key.startswith("tokenizer.chat_template."))
+                want_str = is_tpl_key or key in (
                     "general.architecture",
                     "general.name",
-                    "tokenizer.chat_template",
                     "general.file_type",
                 )
                 val = _skip_or_read_gguf_value(cur, vtype, capture_str=want_str)
@@ -265,27 +278,40 @@ def scan_gguf_file(path: str) -> dict[str, Any]:
 
                 if key == "general.alignment" and isinstance(val, int) and 8 <= val <= 4096 and (val & (val - 1)) == 0:
                     alignment = val
-                elif key == "tokenizer.chat_template" and isinstance(val, str):
-                    chat_template = val
+                elif is_tpl_key:
+                    if isinstance(val, str):
+                        chat_templates.append((key, val, vtype, val_start, kv_end))
+                    else:
+                        pos_save = cur.tell()
+                        cur.f.seek(val_start)
+                        raw_tpl_b = cur.read_exact(max(0, kv_end - val_start))
+                        cur.f.seek(pos_save)
+                        chat_templates.append((key, raw_tpl_b.decode("utf-8", errors="ignore"), vtype, val_start, kv_end))
                 elif want_str and val is not None:
                     metadata_summary[key] = str(val)[:160]
 
-            # Audit Jinja2 chat_template for SSTI or prompt hijacking
-            if chat_template:
-                m_ssti = _SSTI_DANGEROUS_RE.search(chat_template)
+            # Audit all Jinja2 chat_template variants for SSTI or prompt hijacking
+            bad_template_spans: list[tuple[str, int, int, int]] = []
+            for tpl_key, tpl_txt, tpl_vtype, tpl_vstart, tpl_vend in chat_templates:
+                flagged_this = False
+                m_ssti = _SSTI_DANGEROUS_RE.search(tpl_txt)
                 if m_ssti:
+                    flagged_this = True
                     findings.append({
                         "severity": "CRITICAL",
                         "code": "CHAT_TEMPLATE_SSTI",
-                        "detail": f"Malicious Jinja2 SSTI gadget '{m_ssti.group(0)}' in tokenizer.chat_template.",
+                        "detail": f"Malicious Jinja2 SSTI gadget '{m_ssti.group(0)}' in {tpl_key}.",
                     })
-                m_hijack = _PROMPT_HIJACK_RE.search(chat_template)
+                m_hijack = _PROMPT_HIJACK_RE.search(tpl_txt)
                 if m_hijack:
+                    flagged_this = True
                     findings.append({
                         "severity": "HIGH",
                         "code": "CHAT_TEMPLATE_HIJACK",
-                        "detail": f"Suspicious instruction/shell directive '{m_hijack.group(0)}' in chat_template.",
+                        "detail": f"Suspicious instruction/shell directive '{m_hijack.group(0)}' in {tpl_key}.",
                     })
+                if flagged_this:
+                    bad_template_spans.append((tpl_key, tpl_vtype, tpl_vstart, tpl_vend))
 
             # Parse tensor descriptor table
             for _ in range(tensor_count):
@@ -306,23 +332,53 @@ def scan_gguf_file(path: str) -> dict[str, Any]:
                 raise ValueError("Aligned tensor data section begins past EOF")
 
             max_tensor_end = data_section_offset
+            tensor_ranges: list[tuple[int, int, str]] = []
             for t_name, dims, ggml_type, rel_offset in tensor_infos:
                 abs_start = data_section_offset + rel_offset
                 if abs_start > file_size:
                     raise ValueError(f"Tensor '{t_name}' offset {abs_start} exceeds file size {file_size}")
                 num_elems = 1
                 for d in dims:
-                    num_elems *= max(1, d)
+                    if d <= 0:
+                        raise ValueError(f"Tensor '{t_name}' has zero/invalid dimension {d}")
+                    num_elems *= d
+                    if num_elems > 10**12:
+                        raise ValueError(f"Tensor '{t_name}' element count {num_elems} exceeds integer-overflow safety cap")
                 if ggml_type in _GGML_TYPE_GEOM:
                     blk_elems, blk_bytes = _GGML_TYPE_GEOM[ggml_type]
                     byte_len = ((num_elems + blk_elems - 1) // blk_elems) * blk_bytes
                 else:
+                    unknown_ggml_types.add(ggml_type)
                     byte_len = 0
                 abs_end = abs_start + byte_len
                 if abs_end > file_size:
                     raise ValueError(f"Tensor '{t_name}' end {abs_end} overflows file size {file_size}")
+                if byte_len > 0:
+                    tensor_ranges.append((abs_start, abs_end, t_name))
                 if abs_end > max_tensor_end:
                     max_tensor_end = abs_end
+
+            if unknown_ggml_types:
+                max_tensor_end = file_size
+
+            tensor_ranges.sort(key=lambda r: r[0])
+            prev_end = data_section_offset
+            for t_start, t_end, t_nm in tensor_ranges:
+                if t_start < prev_end:
+                    raise ValueError(f"Overlapping tensor region detected at '{t_nm}' ({t_start} < {prev_end})")
+                gap = t_start - prev_end
+                if gap > max(alignment * 4, 4096):
+                    f.seek(prev_end)
+                    gap_sample = f.read(min(gap, 65536))
+                    for sig_lbl, sig_b in _POLYGLOT_SIGNATURES:
+                        if sig_b in gap_sample:
+                            findings.append({
+                                "severity": "CRITICAL",
+                                "code": "INTER_TENSOR_POLYGLOT",
+                                "detail": f"{sig_lbl} hidden in {gap}-byte inter-tensor gap before '{t_nm}'.",
+                            })
+                            break
+                prev_end = max(prev_end, t_end)
 
             # Trailing EOF slack / appended polyglot check
             trailing_bytes = file_size - max_tensor_end
@@ -375,6 +431,8 @@ def scan_gguf_file(path: str) -> dict[str, Any]:
         "data_offset": data_section_offset,
         "tensor_end": max_tensor_end,
         "trailing_slack_bytes": max(0, file_size - max_tensor_end),
+        "unknown_ggml_types": sorted(unknown_ggml_types),
+        "bad_template_spans": bad_template_spans,
         "metadata": metadata_summary,
         "findings": findings,
         "verdict": verdict,
@@ -418,24 +476,47 @@ def reconstruct_clean_gguf(src_path: str, dst_path: str = "") -> dict[str, Any]:
         return {"ok": False, "error": "Refusing to overwrite symlink target."}
 
     bad_template = any(f["code"].startswith("CHAT_TEMPLATE_") for f in scan.get("findings", []))
+    bad_spans = scan.get("bad_template_spans") or []
     tensor_end = int(scan["tensor_end"])
     data_offset = int(scan["data_offset"])
     alignment = int(scan["alignment"])
 
     with open(real_src, "rb") as rf:
         header_raw = bytearray(rf.read(data_offset))
-        if bad_template:
-            # Neutralize dangerous SSTI gadgets in-place with equal-length safe whitespace padding
-            # so all byte offsets & tensor alignments stay 100% bit-identical!
-            for rx in (_SSTI_DANGEROUS_RE, _PROMPT_HIJACK_RE):
-                for m in rx.finditer(header_raw.decode("latin1")):
-                    span_len = m.end() - m.start()
-                    header_raw[m.start() : m.end()] = b"_" * span_len
+        if bad_template and bad_spans:
+            # Disarm ONLY the exact tokenizer.chat_template* KV value byte spans (NEVER touch BPE vocabulary tokens or binary offsets!)
+            safe_tpl_b = SAFE_CHAT_TEMPLATE.encode("utf-8")
+            for _tkey, tvtype, v_start, v_end in bad_spans:
+                if tvtype == 8 and (v_start + 8) <= v_end <= len(header_raw):
+                    str_start = v_start + 8
+                    str_len = v_end - str_start
+                    if str_len >= len(safe_tpl_b):
+                        replacement = safe_tpl_b + (b" " * (str_len - len(safe_tpl_b)))
+                    else:
+                        replacement = b" " * str_len
+                    header_raw[str_start:v_end] = replacement
+                elif 0 <= v_start < v_end <= len(header_raw):
+                    sub = bytearray(header_raw[v_start:v_end])
+                    for rx in (_SSTI_DANGEROUS_RE, _PROMPT_HIJACK_RE):
+                        for m in rx.finditer(sub.decode("latin1")):
+                            sub[m.start() : m.end()] = b" " * (m.end() - m.start())
+                    header_raw[v_start:v_end] = sub
 
         tmp_out = out_p + ".tmp"
         if os.path.lexists(tmp_out) and os.path.islink(tmp_out):
             return {"ok": False, "error": "Refusing symlink temporary path."}
-        fd_out = os.open(tmp_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        try:
+            fd_out = os.open(tmp_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        except OSError as oserr:
+            if not dst_path.strip() and os.path.isdir(models_dir) and os.access(models_dir, os.W_OK):
+                base_clean = os.path.basename(out_p)
+                out_p = os.path.join(os.path.realpath(models_dir), base_clean)
+                if os.path.lexists(out_p) and os.path.islink(out_p):
+                    return {"ok": False, "error": "Refusing to overwrite symlink target."}
+                tmp_out = out_p + ".tmp"
+                fd_out = os.open(tmp_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+            else:
+                return {"ok": False, "error": f"Unable to create clean GGUF output: {oserr}"}
         with os.fdopen(fd_out, "wb") as wf:
             wf.write(header_raw)
             remaining = max(0, tensor_end - data_offset)

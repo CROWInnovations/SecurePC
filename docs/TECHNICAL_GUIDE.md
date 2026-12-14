@@ -1,6 +1,6 @@
-# SecurePC (`v3.0.1`) — Deep-Dive Technical & Architecture Guide
+# SecurePC (`v3.0.2`) — Deep-Dive Technical & Architecture Guide
 
-This specification details the internal Linux kernel enforcement pipelines, binary offline atlas formats, deterministic ELF and package manifest verifiers, multi-browser SQLite WAL + `UDP/443` QUIC attribution engine, non-root `llama.cpp` + `gguf-recon` containment architecture, and NIST FIPS 203/204/205 (CNSA 2.0) Post-Quantum Cryptographic (PQC) vault powering **SecurePC `v3.0.1`**.
+This specification details the internal Linux kernel enforcement pipelines, binary offline atlas formats, deterministic ELF and package manifest verifiers, multi-browser SQLite WAL + `UDP/443` QUIC attribution engine, non-root `llama.cpp` + `gguf-recon` containment architecture, and NIST FIPS 203/204/205 (CNSA 2.0) Post-Quantum Cryptographic (PQC) vault powering **SecurePC `v3.0.2`**.
 
 > [!IMPORTANT]
 > All IP, MAC, domain, and identity examples in this specification use RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), RFC 7042 (`00:53:00:...`), and RFC 2606 (`.example`) documentation ranges. Zero live host or personal telemetry is stored in code, tests, or documentation.
@@ -39,7 +39,7 @@ flowchart TB
         NFT["Kernel nftables (table inet securepc · Coalesced RIR Sets)"]
     end
 
-    subgraph VAULT["CNSA 2.0 Cryptographic Storage (/etc/securepc/keys & /var/lib/securepc)"]
+    subgraph VAULT["CNSA 2.0 Cryptographic Storage (/var/lib/securepc/keys & /var/lib/securepc)"]
         SQLC["SQLCipher events.db (AES-256-CBC + HMAC-SHA512 + ML-DSA-87 Chain)"]
         TELDB["SecurePCTelemetryDB (AES-256-GCM + mlock() + journald/auditd Segments)"]
     end
@@ -130,7 +130,7 @@ Modern browsers multiplex multiple signed-in Google/workspace sessions over shar
 </p>
 
 ### 3.3 3-Provider TLS 1.3 WAN IP Quorum + Offline City/State Lookup (`bin/securepc_supply_chain.py`)
-To defeat single-endpoint spoofing or MITM manipulation, `probe_wan_identity()` queries three independent HTTPS endpoints (`https://checkip.amazonaws.com`, `https://api.ipify.org`, `https://1.1.1.1/cdn-cgi/trace`) over verified TLS 1.3 with **HTTP redirects strictly forbidden** (`NoRedirectHandler`), requires a `>= 2/3` IP consensus, and resolves `City, State/Region (CC)` offline against `lists/geoip-city.bin.gz` (zero external GeoIP API leak).
+To defeat single-endpoint spoofing or MITM manipulation, `resolve_wan_identity_quorum()` queries three independent HTTPS endpoints (`https://checkip.amazonaws.com`, `https://api.ipify.org`, `https://icanhazip.com`) over verified TLS 1.3 with **HTTP redirects strictly forbidden** (`_NoRedirectHandler`), requires a `>= 2/3` IP consensus, and resolves `City, State/Region (CC)` offline against `lists/geoip-city.bin.gz` (zero external GeoIP API leak).
 
 ---
 
@@ -226,7 +226,7 @@ sequenceDiagram
 
 * **Mandatory-TLS SMTP (`bin/securepc_comms_alerts.py`):** Enforces `ssl.create_default_context()` (`TLSv1.2+` / `TLSv1.3`) over `STARTTLS` (`587`) or implicit `SMTPS` (`465`); unencrypted port `25` is rejected at validation time. Google 16-character App Tokens, Twilio/Telnyx tokens, and Discord Bot tokens seal individually via `SecurePCPQCVault.wrap_secret()` under purpose-bound AAD tags (`comms-smtp-app-token`, `comms-telephony-token`, `comms-discord-token`).
 * **Non-Wiping Partial Credential Updates:** Submitting empty or masked (`••••`) secret inputs preserves existing PQC-sealed envelopes on disk, and background UI status refreshes call `applyCommsRuntimeStatusOnly()` so live form inputs are never overwritten while typing.
-* **Private Discord SOC Bridge:** Connects outbound over TLS 1.3 to Discord's Gateway/REST v10 API, ignores all guilds/channels except the configured `discord_channel_id` and `allowed_discord_user_ids` snowflake allowlist, answers deterministic commands (`status`, `blocked`, `wan`, `screenshot`, `report`) even when no LLM is active, and forwards natural-language forensic questions to the connected `SecurePCLlmEngine`.
+* **Private Discord SOC Bridge:** Connects outbound over TLS 1.3 to Discord's REST v10 API, ignores all guilds/channels except the configured `discord_channel_id` and `allowed_discord_user_ids` snowflake allowlist, answers deterministic commands (`status`, `connections`, `blocks`, `dashboard`, `worldmap`, `report`, `help`) even when no LLM is active, and forwards natural-language forensic questions to the connected `SecurePCLlmDefenseEngine`.
 * **Zero-Dependency OpenXML `.docx` & `.html` Report Engine (`bin/securepc_report_gen.py`):** Builds valid ECMA-376 OpenXML `.docx` archives (`[Content_Types].xml`, `word/document.xml`, `word/media/*.png`) and self-contained dark-obsidian `.html` executive reports directly using Python's `zipfile` + strict XML escaping—requiring zero third-party Office libraries.
 
 ---
@@ -247,5 +247,7 @@ Run `python3 -m unittest tests/test_securepc_v2.py -v` on any Linux host or CI r
 | `test_04` – `test_06` | Atomic `nftables` / `iptables` ruleset compilation, domain/IP allowlists, anti-lockout `SSH`/`XRDP` exemptions, and NFQUEUE TLS SNI / DNS / split-SSH classification. |
 | `test_07` – `test_09` | Zero-network `securepc-access-engine` topology/timeline analytics, Linux `PrivEsc & SUID` scanner, and 43-check workload-aware `Hardening & System Twin` with Dual-PQC rollback. |
 | `test_10` – `test_11` | Cross-distro SQLCipher auto-migration, `.key.bak` self-healing (`securepc heal`), Settings 90-day gzip log rollover, and OPSEC pre-commit PNG/PII sanitizer. |
-| `test_12` | **`v3.0.1` Core Security Engines:** Input boundary guard, `241`-country / `4,588`-state / `3.39M`-city binary atlas & GeoIP search, 4-mode Heatmaps, deterministic Linux package/ELF trust, `gguf-recon` SSTI/polyglot detection + Lossless CDR, non-root `llama.cpp` UID guard, `LlmActionSafetyGate`, Public-Port Tripwire (`20,21,22,23,3389,666` public block vs private LAN permit), PQC non-wiping credential saves, `mlock()` OS Telemetry DB, and `.docx`/`.html` report generation. |
-| `test_13` | **`v3.0.1` Console UI Parity:** Soft `#dae1ea` palette, removal of top-bar `"SERVICE ON"` pill and `+` add-model button, centered `LLM: Start/Stop/Auto`, stacked `Pause Row Updates`, `BLOCK` octagon, footer `FW` + transfer speeds left of `CNSA 2.0`, 4-tab `Forensics` order, and PNG `Screenshot` buttons across all maps & pop-outs. |
+| `test_12` – `test_13` | **`v3.0.x` Core Security Engines & Console UI Parity:** Input boundary guard, `241`-country / `4,588`-state / `3.39M`-city binary atlas & GeoIP search, 4-mode Heatmaps, deterministic Linux package/ELF trust, `gguf-recon` SSTI/polyglot detection + Lossless CDR, non-root `llama.cpp` UID guard, `LlmActionSafetyGate`, Public-Port Tripwire (`20,21,22,23,3389,666` public block vs private LAN permit), PQC non-wiping credential saves, `mlock()` OS Telemetry DB, `.docx`/`.html` report generation, and full console UI parity. |
+| `test_14` | **Privilege Separation, Anti-Lockout & Sandbox Lockdown:** Root/Polkit `caller_uid == 0` IPC gating, `O_NOFOLLOW` containment on GGUF CDR/reports/screenshots, dual-stack `nftables` `emergency_lockdown`, and fail-closed Discord User ID ACLs. |
+| `test_15` | **`v3.0.2` Devil's Advocate, PQC & RCE/BoF Regression Suite:** Page-isolated `mmap` + `mlock` key vault (`borrow_key` zeroization), OpenSSL 3.5+ CLI `ML-KEM-1024` hybrid encapsulation & `kdf_v=2` transcript binding, row-deletion chain-tamper detection, DNS-rebinding/SSRF guards, `ggml-org/llama.cpp` pre-release tag resolution, `gguf-recon` integer-overflow/overlap/vocab-safe CDR checks, `--stdin` secret passing, and `302` token-cookie redirects. |
+| `test_16` | **In-App Upgrade Obsolete-File & Bytecode Cleanup:** Manifest-backed removal of retired runtime/web/list files, stale `__pycache__/*.pyc` caches, and legacy hooks across `install.sh` and `securepc-update.py`, plus symlink traversal refusal and unconditional preservation of PQC keys, SQLCipher `events.db`, `.gguf` models, `/etc/securepc`, and logs. |

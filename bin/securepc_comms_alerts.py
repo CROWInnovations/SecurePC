@@ -369,13 +369,14 @@ class SecurePCCommsAndDiscordEngine:
             cfg = dict(self.config)
             auth_tok = self._load_secrets_dict_unlocked().get("telephony_auth_token", "")
 
+        provider = (cfg.get("telephony_provider") or "twilio").strip().lower()
         sid = cfg.get("telephony_account_sid", "").strip()
         from_num = cfg.get("google_voice_caller_id", "").strip()
         sms_list = [n.strip() for n in cfg.get("preset_sms_numbers", "").split(",") if n.strip()]
         call_list = [n.strip() for n in cfg.get("preset_call_numbers", "").split(",") if n.strip()]
 
-        if not sid or not auth_tok or not from_num or not (sms_list or call_list):
-            err = "Configure Account SID, sealed Auth Token, Verified Google Voice Number, and at least one Preset SMS/Call recipient."
+        if not auth_tok or not from_num or not (sms_list or call_list) or (provider != "telnyx" and not sid):
+            err = "Configure Account SID (or Telnyx Connection ID), sealed Auth Token, Verified Google Voice Number, and at least one Preset SMS/Call recipient."
             self._runtime["sms_last_status"] = "ERROR"
             self._runtime["sms_last_error"] = err
             self._log(False, "comms:sms", err)
@@ -384,47 +385,77 @@ class SecurePCCommsAndDiscordEngine:
         ctx = ssl.create_default_context()
         if hasattr(ssl, "TLSVersion"):
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        basic = base64.b64encode(f"{sid}:{auth_tok}".encode("utf-8")).decode("ascii")
-        headers = {
-            "Authorization": f"Basic {basic}",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "SecurePC-AlertDispatcher/3.0",
-        }
 
         sent_sms = 0
         placed_calls = 0
         errors: list[str] = []
 
-        for dst in sms_list[:10]:
-            url = f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Messages.json"
-            form = urllib.parse.urlencode({"From": from_num, "To": dst, "Body": alert_text[:480]}).encode("utf-8")
-            try:
-                req = urllib.request.Request(url, data=form, headers=headers, method="POST")
-                with urllib.request.urlopen(req, context=ctx, timeout=10.0) as r:
-                    if 200 <= r.status < 300:
-                        sent_sms += 1
-            except Exception as exc:
-                errors.append(f"SMS->{dst}: {exc}")
+        if provider == "telnyx":
+            t_headers = {
+                "Authorization": f"Bearer {auth_tok}",
+                "Content-Type": "application/json",
+                "User-Agent": "SecurePC-AlertDispatcher/3.0.2",
+            }
+            for dst in sms_list[:10]:
+                payload_b = json.dumps({"from": from_num, "to": dst, "text": alert_text[:480]}).encode("utf-8")
+                try:
+                    req = urllib.request.Request("https://api.telnyx.com/v2/messages", data=payload_b, headers=t_headers, method="POST")
+                    with urllib.request.urlopen(req, context=ctx, timeout=10.0) as r:
+                        if 200 <= r.status < 300:
+                            sent_sms += 1
+                except Exception as exc:
+                    errors.append(f"Telnyx SMS->{dst}: {exc}")
+            if cfg.get("make_automated_voice_call") and call_list:
+                if not sid:
+                    errors.append("Telnyx automated voice calls require Call Control Connection ID in Account SID field.")
+                else:
+                    for dst in call_list[:10]:
+                        call_b = json.dumps({"connection_id": sid, "from": from_num, "to": dst}).encode("utf-8")
+                        try:
+                            req = urllib.request.Request("https://api.telnyx.com/v2/calls", data=call_b, headers=t_headers, method="POST")
+                            with urllib.request.urlopen(req, context=ctx, timeout=10.0) as r:
+                                if 200 <= r.status < 300:
+                                    placed_calls += 1
+                        except Exception as exc:
+                            errors.append(f"Telnyx Call->{dst}: {exc}")
+        else:
+            basic = base64.b64encode(f"{sid}:{auth_tok}".encode("utf-8")).decode("ascii")
+            headers = {
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "SecurePC-AlertDispatcher/3.0.2",
+            }
 
-        if cfg.get("make_automated_voice_call"):
-            safe_speech = (
-                alert_text[:280]
-                .replace("&", " and ")
-                .replace("<", " ")
-                .replace(">", " ")
-                .replace('"', "")
-            )
-            twiml = f"<Response><Say voice=\"alice\">Secure P C Emergency Security Alert. {safe_speech}</Say></Response>"
-            for dst in call_list[:10]:
-                url = f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Calls.json"
-                form = urllib.parse.urlencode({"From": from_num, "To": dst, "Twiml": twiml}).encode("utf-8")
+            for dst in sms_list[:10]:
+                url = f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Messages.json"
+                form = urllib.parse.urlencode({"From": from_num, "To": dst, "Body": alert_text[:480]}).encode("utf-8")
                 try:
                     req = urllib.request.Request(url, data=form, headers=headers, method="POST")
                     with urllib.request.urlopen(req, context=ctx, timeout=10.0) as r:
                         if 200 <= r.status < 300:
-                            placed_calls += 1
+                            sent_sms += 1
                 except Exception as exc:
-                    errors.append(f"Call->{dst}: {exc}")
+                    errors.append(f"SMS->{dst}: {exc}")
+
+            if cfg.get("make_automated_voice_call"):
+                safe_speech = (
+                    alert_text[:280]
+                    .replace("&", " and ")
+                    .replace("<", " ")
+                    .replace(">", " ")
+                    .replace('"', "")
+                )
+                twiml = f"<Response><Say voice=\"alice\">Secure P C Emergency Security Alert. {safe_speech}</Say></Response>"
+                for dst in call_list[:10]:
+                    url = f"https://api.twilio.com/2010-04-01/Accounts/{urllib.parse.quote(sid)}/Calls.json"
+                    form = urllib.parse.urlencode({"From": from_num, "To": dst, "Twiml": twiml}).encode("utf-8")
+                    try:
+                        req = urllib.request.Request(url, data=form, headers=headers, method="POST")
+                        with urllib.request.urlopen(req, context=ctx, timeout=10.0) as r:
+                            if 200 <= r.status < 300:
+                                placed_calls += 1
+                    except Exception as exc:
+                        errors.append(f"Call->{dst}: {exc}")
 
         ok = (sent_sms + placed_calls) > 0 and not errors
         self._runtime["sms_last_status"] = "SENT" if ok else "ERROR"
@@ -455,7 +486,7 @@ class SecurePCCommsAndDiscordEngine:
         url = f"{DISCORD_API_BASE}{api_path}"
         headers = {
             "Authorization": f"Bot {bot_token}",
-            "User-Agent": "DiscordBot (https://github.com/CROWInnovations/SecurePC, 3.0.1)",
+            "User-Agent": "DiscordBot (https://github.com/CROWInnovations/SecurePC, 3.0.2)",
         }
 
         if file_attachment is not None:
@@ -539,7 +570,7 @@ class SecurePCCommsAndDiscordEngine:
 
         if low in ("help", "commands"):
             return (
-                "**SecurePC v3.0.1 Private Channel Commands**\n"
+                f"**SecurePC v{st.get('version', '3.0.2')} Private Channel Commands**\n"
                 "• `status` — Firewall, PQC vault & active throughput summary\n"
                 "• `connections` — Active external & LAN connection counts\n"
                 "• `blocks` — Blocked outbound/inbound & tripwire counts\n"
@@ -551,19 +582,25 @@ class SecurePCCommsAndDiscordEngine:
             )
         if low == "status":
             return (
-                f"🛡 **SecurePC v{st.get('version', '3.0.1')}** · Firewall: `{st.get('backend', 'nftables')}` · "
+                f"🛡 **SecurePC v{st.get('version', '3.0.2')}** · Firewall: `{st.get('backend', 'nftables')}` · "
                 f"PQC: `{st.get('pqc_tier', 'CNSA-2.0')}` · Events Sealed: `{dbc.get('total_events', 0)}`",
                 None,
             )
         if low == "connections":
+            pub_cnt = int(dbc.get("public_events", dbc.get("allowed", 0)) or 0)
+            lan_cnt = int(dbc.get("lan_events", 0) or 0)
+            flg_cnt = int(dbc.get("flagged_non_us", dbc.get("flagged", 0)) or 0)
             return (
-                f"🌐 **Connections** — Allowed Total: `{dbc.get('allowed', 0)}` · "
-                f"LAN Flows: `{dbc.get('lan_events', 0)}` · Non-FVEY Logged: `{dbc.get('flagged', 0)}`",
+                f"🌐 **Connections** — Public Flows: `{pub_cnt}` · "
+                f"LAN Flows: `{lan_cnt}` · Non-FVEY Logged: `{flg_cnt}`",
                 None,
             )
         if low == "blocks":
+            blk_tot = int(dbc.get("blocked_outbound", 0) or 0) + int(dbc.get("blocked_inbound", 0) or 0)
+            if not blk_tot and "blocked" in dbc:
+                blk_tot = int(dbc.get("blocked") or 0)
             return (
-                f"🛑 **Blocks & Tripwires** — Blocked Total: `{dbc.get('blocked', 0)}` · "
+                f"🛑 **Blocks & Tripwires** — Blocked Total: `{blk_tot}` · "
                 f"Public-Port Tripwire Blocks: `{self._runtime['tripwire_blocks']}`",
                 None,
             )
@@ -653,6 +690,12 @@ class SecurePCCommsAndDiscordEngine:
                     continue
                 text_in = str(m.get("content") or "").strip()
                 if not text_in:
+                    if not m.get("attachments") and not m.get("embeds"):
+                        self._log(
+                            False,
+                            "discord:intent",
+                            "Received empty Discord message content — ensure 'Message Content Intent' is enabled in Discord Developer Portal.",
+                        )
                     continue
                 reply_txt, att = self.handle_discord_command_text(text_in)
                 self.send_discord_message(reply_txt, attachment=att)
@@ -663,7 +706,7 @@ class SecurePCCommsAndDiscordEngine:
         self._runtime["tripwire_blocks"] += 1
         subj = f"[SecurePC EMERGENCY] Outbound Port {tripwire_event.get('port')} Blocked"
         body = (
-            f"SecurePC v3.0.1 Outbound Public-Port Tripwire Triggered\n"
+            f"SecurePC v3.0.2 Outbound Public-Port Tripwire Triggered\n"
             f"Time (UTC): {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())}\n"
             f"Restricted Port: {tripwire_event.get('port')}\n"
             f"Target: {tripwire_event.get('target')}\n"

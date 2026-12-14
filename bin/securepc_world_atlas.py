@@ -16,6 +16,7 @@ Uses zero-object-overhead packed byte array binary search (`< 0.01 ms` per IP lo
 
 from __future__ import annotations
 
+import bisect
 import gzip
 import os
 import struct
@@ -50,12 +51,18 @@ class SecurePCCityGeoIP:
     """Zero-cloud offline IPv4 City, State/Region & Coordinate binary-search engine (WSPCTY01)."""
 
     def __init__(self, lists_dir: Optional[str] = None):
+        self._lists_dir = lists_dir
         self.source_path = _resolve_list_file(lists_dir, "geoip-city.bin.gz")
+        self.v6_tsv_path = _resolve_list_file(lists_dir, "world-geoip-v6.tsv")
         self.built_ts: int = 0
         self.loc_count: int = 0
         self.range_count: int = 0
         self._locs: list[tuple[str, str, str, float, float]] = []
         self._ranges_raw: bytes = b""
+        self._v6_loaded: bool = False
+        self._v6_starts: list[int] = []
+        self._v6_ends: list[int] = []
+        self._v6_ccs: list[str] = []
         if self.source_path:
             self._load(self.source_path)
 
@@ -99,11 +106,63 @@ class SecurePCCityGeoIP:
             self.loc_count = 0
             self.range_count = 0
 
+    def _ensure_v6_loaded(self) -> None:
+        if self._v6_loaded:
+            return
+        with _ATLAS_LOCK:
+            if self._v6_loaded:
+                return
+            self._v6_loaded = True
+            if not self.v6_tsv_path or not os.path.isfile(self.v6_tsv_path):
+                return
+            starts: list[int] = []
+            ends: list[int] = []
+            ccs: list[str] = []
+            try:
+                with open(self.v6_tsv_path, "r", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        if not ln or ln[0] == "#":
+                            continue
+                        parts = ln.rstrip("\n").split("\t")
+                        if len(parts) >= 3:
+                            starts.append(int(parts[0], 16))
+                            ends.append(int(parts[1], 16))
+                            ccs.append(parts[2].strip().upper())
+                self._v6_starts = starts
+                self._v6_ends = ends
+                self._v6_ccs = ccs
+            except Exception:
+                self._v6_starts = []
+                self._v6_ends = []
+                self._v6_ccs = []
+
     def lookup(self, ip_str: str) -> dict[str, Any]:
-        if not self.range_count or not ip_str or is_private_or_lan_ip(ip_str):
+        if not ip_str or is_private_or_lan_ip(ip_str):
             return {"found": False}
         ip_obj = normalize_ip_literal(ip_str)
-        if ip_obj is None or ip_obj.version != 4:
+        if ip_obj is None:
+            return {"found": False}
+        if ip_obj.version == 6:
+            self._ensure_v6_loaded()
+            if not self._v6_starts:
+                return {"found": False}
+            t6 = int(ip_obj)
+            idx = bisect.bisect_right(self._v6_starts, t6) - 1
+            if 0 <= idx < len(self._v6_ends) and self._v6_starts[idx] <= t6 <= self._v6_ends[idx]:
+                cc6 = self._v6_ccs[idx]
+                atlas = get_world_atlas(self._lists_dir)
+                feat = atlas.countries_by_iso.get(cc6)
+                return {
+                    "found": True,
+                    "cc": cc6,
+                    "region": "",
+                    "city": "",
+                    "city_state": feat["name"] if feat else "",
+                    "lat": feat["label_lat"] if feat else 0.0,
+                    "lon": feat["label_lon"] if feat else 0.0,
+                }
+            return {"found": False}
+        if not self.range_count:
             return {"found": False}
         target = int(ip_obj)
         buf = self._ranges_raw

@@ -469,47 +469,50 @@ def _read_browser_recent_visits(user: str, limit: int = 12) -> list[dict[str, st
             candidates.append(("chromium", p))
 
     for kind, db_file in candidates[:4]:
-        if not os.path.isfile(db_file):
+        if not os.path.isfile(db_file) or os.path.islink(db_file):
             continue
-        tmp_copy = ""
         try:
-            fd, tmp_copy = tempfile.mkstemp(prefix="spc_hist_", suffix=".sqlite")
-            os.close(fd)
-            shutil.copy2(db_file, tmp_copy)
-            conn = sqlite3.connect(f"file:{tmp_copy}?mode=ro", uri=True, timeout=1.0)
-            cur = conn.cursor()
-            if kind == "firefox":
-                cur.execute(
-                    "SELECT url, COALESCE(title, ''), last_visit_date "
-                    "FROM moz_places WHERE last_visit_date IS NOT NULL "
-                    "ORDER BY last_visit_date DESC LIMIT ?",
-                    (limit,),
-                )
-                for url, title, ts_us in cur.fetchall():
-                    ts_s = (ts_us or 0) / 1_000_000.0
-                    ts_str = datetime.datetime.fromtimestamp(ts_s).astimezone().strftime("%H:%M:%S") if ts_s > 0 else ""
-                    visits.append({"browser": "Firefox", "url": str(url)[:180], "title": str(title)[:90], "visited_at": ts_str})
-            else:
-                cur.execute(
-                    "SELECT url, COALESCE(title, ''), last_visit_time "
-                    "FROM urls WHERE last_visit_time > 0 "
-                    "ORDER BY last_visit_time DESC LIMIT ?",
-                    (limit,),
-                )
-                for url, title, ts_wk in cur.fetchall():
-                    # Chromium epoch: microseconds since 1601-01-01
-                    ts_s = ((ts_wk or 0) / 1_000_000.0) - 11644473600.0
-                    ts_str = datetime.datetime.fromtimestamp(ts_s).astimezone().strftime("%H:%M:%S") if ts_s > 0 else ""
-                    visits.append({"browser": "Chromium", "url": str(url)[:180], "title": str(title)[:90], "visited_at": ts_str})
-            conn.close()
-        except Exception:
-            pass
-        finally:
-            if tmp_copy and os.path.exists(tmp_copy):
-                try:
-                    os.unlink(tmp_copy)
-                except Exception:
-                    pass
+            if os.path.getsize(db_file) > 120 * 1024 * 1024:
+                continue
+        except OSError:
+            continue
+        with tempfile.TemporaryDirectory(prefix="spc_hist_") as td:
+            os.chmod(td, 0o700)
+            tmp_copy = os.path.join(td, "hist.sqlite")
+            try:
+                shutil.copy2(db_file, tmp_copy)
+                for sfx in ("-wal", "-shm", "-journal"):
+                    side = db_file + sfx
+                    if os.path.isfile(side) and not os.path.islink(side):
+                        shutil.copy2(side, tmp_copy + sfx)
+                conn = sqlite3.connect(f"file:{tmp_copy}?mode=ro", uri=True, timeout=1.0)
+                cur = conn.cursor()
+                if kind == "firefox":
+                    cur.execute(
+                        "SELECT url, COALESCE(title, ''), last_visit_date "
+                        "FROM moz_places WHERE last_visit_date IS NOT NULL "
+                        "ORDER BY last_visit_date DESC LIMIT ?",
+                        (limit,),
+                    )
+                    for url, title, ts_us in cur.fetchall():
+                        ts_s = (ts_us or 0) / 1_000_000.0
+                        ts_str = datetime.datetime.fromtimestamp(ts_s).astimezone().strftime("%H:%M:%S") if ts_s > 0 else ""
+                        visits.append({"browser": "Firefox", "url": str(url)[:180], "title": str(title)[:90], "visited_at": ts_str})
+                else:
+                    cur.execute(
+                        "SELECT url, COALESCE(title, ''), last_visit_time "
+                        "FROM urls WHERE last_visit_time > 0 "
+                        "ORDER BY last_visit_time DESC LIMIT ?",
+                        (limit,),
+                    )
+                    for url, title, ts_wk in cur.fetchall():
+                        # Chromium epoch: microseconds since 1601-01-01
+                        ts_s = ((ts_wk or 0) / 1_000_000.0) - 11644473600.0
+                        ts_str = datetime.datetime.fromtimestamp(ts_s).astimezone().strftime("%H:%M:%S") if ts_s > 0 else ""
+                        visits.append({"browser": "Chromium", "url": str(url)[:180], "title": str(title)[:90], "visited_at": ts_str})
+                conn.close()
+            except Exception:
+                pass
     return visits[:limit]
 
 

@@ -125,10 +125,16 @@ def _match_gtfobin(base_name: str) -> bool:
 
 
 def _batch_dpkg_lookup(paths: list[str]) -> dict[str, dict[str, Any]]:
-    """Resolve OS package ownership for many binaries in a single fast dpkg -S call."""
+    """Resolve OS package ownership AND verify on-disk manifest digest across dpkg/rpm/pacman."""
     out: dict[str, dict[str, Any]] = {}
-    if not paths or not shutil.which("dpkg"):
+    if not paths:
         return out
+    if not shutil.which("dpkg"):
+        for p in paths:
+            if p and p.startswith("/"):
+                out[p] = verify_binary_package(p)
+        return out
+    import hashlib
     query_list: list[str] = []
     alias_to_orig: dict[str, str] = {}
     for p in paths:
@@ -150,7 +156,34 @@ def _batch_dpkg_lookup(paths: list[str]) -> dict[str, dict[str, Any]]:
             orig = alias_to_orig.get(fpath)
             if orig:
                 pkg = pkg_raw.split(",")[0].split(":")[0].strip()
-                out[orig] = {"status": "verified", "package": pkg, "detail": f"Owned by OS package '{pkg}'"}
+                arch_raw = pkg_raw.split(",")[0].strip()
+                entry = {"status": "packaged", "package": pkg, "detail": f"Owned by OS package '{pkg}'"}
+                rel = fpath.lstrip("/")
+                for md5_file in dict.fromkeys((
+                    f"/var/lib/dpkg/info/{arch_raw}.md5sums",
+                    f"/var/lib/dpkg/info/{pkg}.md5sums",
+                    f"/var/lib/dpkg/info/{pkg}:amd64.md5sums",
+                    f"/var/lib/dpkg/info/{pkg}:arm64.md5sums",
+                )):
+                    if os.path.isfile(md5_file) and os.path.isfile(orig):
+                        matched_rel = False
+                        with open(md5_file, "r", encoding="utf-8", errors="replace") as mf:
+                            for ml in mf:
+                                parts = ml.strip().split(None, 1)
+                                if len(parts) == 2 and parts[1].lstrip("/") in (rel, orig.lstrip("/")):
+                                    matched_rel = True
+                                    mh = hashlib.md5(usedforsecurity=False)
+                                    with open(orig, "rb") as bf:
+                                        for chunk in iter(lambda: bf.read(65536), b""):
+                                            mh.update(chunk)
+                                    if mh.hexdigest() == parts[0].lower():
+                                        entry = {"status": "verified", "package": pkg, "detail": f"Verified against dpkg manifest ({pkg})"}
+                                    else:
+                                        entry = {"status": "modified", "package": pkg, "detail": f"ALERT: On-disk SUID/SGID binary differs from dpkg manifest ({pkg})"}
+                                    break
+                        if matched_rel:
+                            break
+                out[orig] = entry
     except Exception:
         pass
     return out

@@ -114,6 +114,11 @@ PROTECTED_DAEMON_PREFIXES = (
     "wpa_supplicant",
     "udevd",
     "sshd",
+    "xrdp",
+    "tailscaled",
+    "wireguard",
+    "nft",
+    "rsyslogd",
     "lightdm",
     "gdm",
     "sddm",
@@ -740,6 +745,9 @@ def main() -> int:
                     t_set = "temp_allow_v6" if t_net.version == 6 else "temp_allow_v4"
                     subprocess.run(["nft", "delete", "element", "inet", "securepc", t_set, "{", str(t_net), "}"], capture_output=True, timeout=4)
                     subprocess.run(["nft", "delete", "element", "inet", "securepc", t_set, "{", str(t_net.network_address), "}"], capture_output=True, timeout=4)
+                    if shutil.which("ipset"):
+                        ips_name = "securepc6_temp_allow" if t_net.version == 6 else "securepc_temp_allow"
+                        subprocess.run(["ipset", "del", ips_name, str(t_net)], capture_output=True, timeout=4)
                     removed_any = True
                 except ValueError:
                     pass
@@ -852,14 +860,33 @@ def main() -> int:
         if len(args) >= 2 and args[1].isdigit():
             mins = max(1, min(int(args[1]), 1440))
         set_name = "temp_allow_v6" if net.version == 6 else "temp_allow_v4"
-        res = subprocess.run(
-            ["nft", "add", "element", "inet", "securepc", set_name, "{", f"{net}", "timeout", f"{mins}m", "}"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if res.returncode != 0:
-            return _out(False, f"nftables temp allow failed: {(res.stderr or res.stdout).strip()}")
+        applied_temp = False
+        err_temp = ""
+        if shutil.which("nft"):
+            res = subprocess.run(
+                ["nft", "add", "element", "inet", "securepc", set_name, "{", f"{net}", "timeout", f"{mins}m", "}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                applied_temp = True
+            else:
+                err_temp = (res.stderr or res.stdout).strip()
+        if not applied_temp and shutil.which("ipset"):
+            ips_name = "securepc6_temp_allow" if net.version == 6 else "securepc_temp_allow"
+            res2 = subprocess.run(
+                ["ipset", "add", ips_name, str(net), "timeout", str(mins * 60), "-exist"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res2.returncode == 0:
+                applied_temp = True
+            else:
+                err_temp = (res2.stderr or res2.stdout or err_temp).strip()
+        if not applied_temp:
+            return _out(False, f"Kernel temp allow failed: {err_temp or 'neither nftables nor ipset set available'}")
         _ipc_root_call("record_temp_rule", {"rule_type": "allow-temp", "target": str(net), "minutes": mins, "reason": "Operator temporary allowlist"})
         return _out(True, f"Temporarily allowed {net} for {mins} minute(s) (kernel auto-expiry).")
 
@@ -904,8 +931,9 @@ def main() -> int:
         from securepc_pqc_crypto import SecurePCPQCVault
         vault = SecurePCPQCVault(keys_dir=os.path.join(VAR_LIB_DIR, "keys"))
         vault.ensure_initialized()
-        vault.store_vt_api_key(args[0] if args else "")
-        return _out(True, "Saved VirusTotal API key inside Hybrid ML-KEM-1024 + X25519 PQC vault." if (args and args[0].strip()) else "Cleared VirusTotal API key.")
+        raw_vt = sys.stdin.read(4096).strip() if (args and args[0] == "--stdin") else (args[0] if args else "")
+        vault.store_vt_api_key(raw_vt)
+        return _out(True, "Saved VirusTotal API key inside Hybrid ML-KEM-1024 + X25519 PQC vault." if raw_vt.strip() else "Cleared VirusTotal API key.")
 
     if action == "db-rekey":
         res = _ipc_root_call("db_rekey")
@@ -1066,25 +1094,127 @@ def main() -> int:
 
     if action == "emergency-lockdown":
         mode_s = (args[0].strip().lower() if args else "toggle")
-        enable = mode_s in ("1", "on", "true", "block")
+        state_file = os.path.join(VAR_LIB_DIR, "emergency_lockdown.state")
         if mode_s == "toggle":
             r_st = _ipc_root_call("status")
-            cur = bool((r_st.get("data") or {}).get("emergency_lockdown"))
+            cur = bool((r_st.get("data") or {}).get("emergency_lockdown")) or os.path.isfile(state_file)
             enable = not cur
+        else:
+            enable = mode_s in ("1", "on", "true", "block")
+
+        kernel_ok = False
+        backend_used = ""
+        last_err = ""
         nft_bin = shutil.which("nft")
         if nft_bin:
-            cp_f = subprocess.run([nft_bin, "flush", "chain", "inet", "securepc", "emergency_lockdown"], capture_output=True, text=True, timeout=5)
-            if enable and cp_f.returncode == 0:
-                subprocess.run([nft_bin, "add", "rule", "inet", "securepc", "emergency_lockdown", "ip", "daddr", "@lan_v4", "return"], capture_output=True, timeout=5)
-                subprocess.run([nft_bin, "add", "rule", "inet", "securepc", "emergency_lockdown", "ip6", "daddr", "@lan_v6", "return"], capture_output=True, timeout=5)
-                cp_d = subprocess.run([nft_bin, "add", "rule", "inet", "securepc", "emergency_lockdown", "counter", "drop"], capture_output=True, text=True, timeout=5)
-                if cp_d.returncode != 0:
-                    return _out(False, f"Failed to install kernel lockdown drop rule: {(cp_d.stderr or '').strip()}")
-        _ipc_root_call("emergency_lockdown", {"enable": "1" if enable else "0"})
+            cp_chk = subprocess.run([nft_bin, "list", "chain", "inet", "securepc", "emergency_lockdown"], capture_output=True, text=True, timeout=5)
+            if cp_chk.returncode == 0:
+                cp_f = subprocess.run([nft_bin, "flush", "chain", "inet", "securepc", "emergency_lockdown"], capture_output=True, text=True, timeout=5)
+                if cp_f.returncode == 0:
+                    if enable:
+                        has_v6 = subprocess.run([nft_bin, "list", "set", "inet", "securepc", "lan_v6"], capture_output=True, timeout=3).returncode == 0
+                        has_ca4 = subprocess.run([nft_bin, "list", "set", "inet", "securepc", "custom_allow_v4"], capture_output=True, timeout=3).returncode == 0
+                        has_ca6 = has_v6 and subprocess.run([nft_bin, "list", "set", "inet", "securepc", "custom_allow_v6"], capture_output=True, timeout=3).returncode == 0
+                        rules_nft = [
+                            ["ip", "saddr", "@lan_v4", "return"],
+                            ["ip", "daddr", "@lan_v4", "return"],
+                            ["ip", "saddr", "100.64.0.0/10", "return"],
+                            ["ip", "daddr", "100.64.0.0/10", "return"],
+                            ["ip", "saddr", "@temp_allow_v4", "return"],
+                            ["ip", "daddr", "@temp_allow_v4", "return"],
+                        ]
+                        if has_ca4:
+                            rules_nft.extend([
+                                ["ip", "saddr", "@custom_allow_v4", "return"],
+                                ["ip", "daddr", "@custom_allow_v4", "return"],
+                            ])
+                        if has_v6:
+                            rules_nft.extend([
+                                ["ip6", "saddr", "@lan_v6", "return"],
+                                ["ip6", "daddr", "@lan_v6", "return"],
+                                ["ip6", "saddr", "@temp_allow_v6", "return"],
+                                ["ip6", "daddr", "@temp_allow_v6", "return"],
+                            ])
+                            if has_ca6:
+                                rules_nft.extend([
+                                    ["ip6", "saddr", "@custom_allow_v6", "return"],
+                                    ["ip6", "daddr", "@custom_allow_v6", "return"],
+                                ])
+                        rules_nft.extend([
+                            ["ct", "state", "established,related", "tcp", "sport", "{", "22,", "3389", "}", "return"],
+                            ["ct", "state", "established,related", "tcp", "dport", "{", "22,", "3389", "}", "return"],
+                            ["limit", "rate", "120/minute", "burst", "40", "packets", "log", "prefix", '"[SECUREPC-BLK:LOCKDOWN] "', "level", "warn"],
+                        ])
+                        for r_toks in rules_nft:
+                            subprocess.run([nft_bin, "add", "rule", "inet", "securepc", "emergency_lockdown"] + r_toks, capture_output=True, timeout=4)
+                        cp_d = subprocess.run([nft_bin, "add", "rule", "inet", "securepc", "emergency_lockdown", "counter", "drop"], capture_output=True, text=True, timeout=5)
+                        if cp_d.returncode == 0:
+                            kernel_ok = True
+                            backend_used = "nftables"
+                        else:
+                            last_err = (cp_d.stderr or "").strip()
+                    else:
+                        kernel_ok = True
+                        backend_used = "nftables"
+                else:
+                    last_err = (cp_f.stderr or "").strip()
+            else:
+                last_err = (cp_chk.stderr or "").strip()
+
+        if not kernel_ok and shutil.which("iptables"):
+            ipt_bin = shutil.which("iptables")
+            cp_i = subprocess.run([ipt_bin, "-F", "SECUREPC_LOCKDOWN"], capture_output=True, text=True, timeout=5)
+            if cp_i.returncode == 0:
+                ip6_bin = shutil.which("ip6tables")
+                has_ip6_ch = bool(ip6_bin and subprocess.run([ip6_bin, "-F", "SECUREPC6_LOCKDOWN"], capture_output=True, timeout=4).returncode == 0)
+                if enable:
+                    for fam_bin, ch_n, set_p, is_v6 in (
+                        [(ipt_bin, "SECUREPC_LOCKDOWN", "securepc", False)]
+                        + ([(ip6_bin, "SECUREPC6_LOCKDOWN", "securepc6", True)] if has_ip6_ch else [])
+                    ):
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_lan", "src", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_lan", "dst", "-j", "RETURN"], capture_output=True, timeout=4)
+                        if not is_v6:
+                            subprocess.run([fam_bin, "-A", ch_n, "-s", "100.64.0.0/10", "-j", "RETURN"], capture_output=True, timeout=4)
+                            subprocess.run([fam_bin, "-A", ch_n, "-d", "100.64.0.0/10", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_temp_allow", "src", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_temp_allow", "dst", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_custom_allow", "src", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-m", "set", "--match-set", f"{set_p}_custom_allow", "dst", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-p", "tcp", "-m", "multiport", "--sports", "22,3389", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"], capture_output=True, timeout=4)
+                        subprocess.run([fam_bin, "-A", ch_n, "-p", "tcp", "-m", "multiport", "--dports", "22,3389", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"], capture_output=True, timeout=4)
+                        cp_id = subprocess.run([fam_bin, "-A", ch_n, "-j", "DROP"], capture_output=True, text=True, timeout=4)
+                        if not is_v6:
+                            kernel_ok = cp_id.returncode == 0
+                            if not kernel_ok:
+                                last_err = (cp_id.stderr or "").strip()
+                else:
+                    kernel_ok = True
+                if kernel_ok:
+                    backend_used = "iptables"
+
+        if not kernel_ok:
+            return _out(
+                False,
+                f"Failed to program kernel emergency lockdown chain ({last_err or 'no active SecurePC firewall table loaded'}).",
+            )
+
+        os.makedirs(VAR_LIB_DIR, mode=0o755, exist_ok=True)
+        if enable:
+            with open(state_file, "w", encoding="utf-8") as sf:
+                sf.write("1\n")
+            os.chmod(state_file, 0o600)
+        elif os.path.exists(state_file):
+            try:
+                os.unlink(state_file)
+            except OSError:
+                pass
+
+        _ipc_root_call("emergency_lockdown", {"enable": "1" if enable else "0", "kernel_verified": "1"})
         return _out(
             True,
-            "EMERGENCY BLOCK ACTIVE — All non-LAN external IPv4/IPv6 traffic locked down (<50ms atomic nftables)." if enable
-            else "Released emergency traffic lockdown; normal perimeter enforcement resumed.",
+            f"EMERGENCY BLOCK ACTIVE — Non-LAN external IPv4/IPv6 traffic locked down ({backend_used}; LAN/Tailscale/SSH/XRDP preserved)." if enable
+            else f"Released emergency traffic lockdown ({backend_used}); normal perimeter enforcement resumed.",
             emergency_lockdown=enable,
         )
 
@@ -1093,16 +1223,21 @@ def main() -> int:
             return _out(False, "Missing IPC op name.")
         op_name = args[0].strip()
         allowed_root_ops = {
-            "llm_settings_save", "llm_set_mode", "llm_decision_override",
+            "llm_settings_save", "llm_set_mode", "llm_sweep", "llm_decision_override",
             "gguf_cdr", "llama_install", "llama_start", "llama_stop",
             "comms_save", "comms_test_email", "comms_test_sms", "comms_test_discord",
             "telemetry_ingest", "report_export", "emergency_lockdown",
         }
         if op_name not in allowed_root_ops:
             return _out(False, f"Disallowed root IPC op '{op_name}'.")
-        raw_params = args[1] if len(args) > 1 else "{}"
+        if len(args) > 1 and args[1] == "--stdin":
+            raw_params = sys.stdin.read(131073)
+            if len(raw_params) > 131072:
+                return _out(False, "IPC JSON payload exceeded 128 KiB safety cap.")
+        else:
+            raw_params = args[1] if len(args) > 1 else "{}"
         try:
-            params_d = json.loads(raw_params) if raw_params else {}
+            params_d = json.loads(raw_params) if raw_params.strip() else {}
             if not isinstance(params_d, dict):
                 params_d = {}
         except Exception:
@@ -1116,15 +1251,15 @@ def main() -> int:
         if not args:
             return _out(False, "Missing systemd service unit name.")
         unit = args[0].strip()
-        if not re.match(r"^[A-Za-z0-9@._-]{2,80}$", unit):
+        if unit.startswith("-") or not re.match(r"^[A-Za-z0-9@._-]{2,80}$", unit):
             return _out(False, "Invalid systemd unit name.")
         if not unit.endswith(".service"):
             unit += ".service"
         from securepc_llm_engine import PROTECTED_LINUX_SERVICES
-        if unit in PROTECTED_LINUX_SERVICES or unit.startswith(("systemd-", "securepc")):
+        if unit in PROTECTED_LINUX_SERVICES or unit.startswith(("systemd-", "securepc", "xrdp", "dbus", "ssh")):
             return _out(False, f"Refusing to stop protected OS daemon '{unit}'.")
         if shutil.which("systemctl"):
-            cp = subprocess.run(["systemctl", "stop", unit], capture_output=True, text=True, timeout=15)
+            cp = subprocess.run(["systemctl", "stop", "--", unit], capture_output=True, text=True, timeout=15)
             if cp.returncode != 0:
                 return _out(False, (cp.stderr or cp.stdout or f"systemctl stop {unit} failed").strip())
         return _out(True, f"Stopped Linux service '{unit}'.")

@@ -219,7 +219,7 @@
   $("brandAboutBtn")?.addEventListener("click", () => switchTab("about"));
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "3.0.1";
+  const BOOT_UI_VERSION = "3.0.2";
   let updateInProgress = false;
   let reloadScheduled = false;
 
@@ -2952,7 +2952,7 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       try {
-        await apiGet("/api/v1/twin?ui_prefs_op=set&payload=" + encodeURIComponent(serialized));
+        await apiIpcOp("system_twin", { ui_prefs_op: "set", payload: serialized });
       } catch (_) {}
     }, 180);
   }
@@ -3818,7 +3818,7 @@
       });
       if (accessState.untilEpoch > 0) {
         qs.set("until_epoch", String(accessState.untilEpoch));
-      } else if ($("accToDt") && accessState.rangePreset !== "custom") {
+      } else if ($("accToDt") && accessState.rangePreset !== "custom" && document.activeElement !== $("accToDt")) {
         $("accToDt").value = toLocalDtInputValue(Math.floor(Date.now() / 1000));
       }
       if (accessState.ipFilter !== "ALL") qs.set("ip", accessState.ipFilter);
@@ -5263,7 +5263,10 @@
         ? "SECUREPC — LIVE PROCESS FORENSICS FLOW MAP"
         : "SECUREPC — LIVE ACCESS TOPOLOGY & PRIVILEGE MAP";
     }
-    switchTab(kind);
+    switchTab(kind === "access" ? "forensics" : kind);
+    if (typeof switchForensicsSub === "function") {
+      switchForensicsSub(kind === "access" ? "local" : "network");
+    }
     setTimeout(() => {
       if (kind === "access" && accessState.data) renderAccessTopologySvg(accessState.data.topology);
       if (kind === "forensics" && state.forensicReport) renderFlowGraph(state.forensicReport);
@@ -5436,8 +5439,9 @@
         ? "SecurePC — Live Process Forensics Flow Map"
         : "SecurePC — Live Access Topology & Privilege Map";
       if ($("popoutTitle")) $("popoutTitle").textContent = document.title.toUpperCase();
-      switchTab(popKind);
+      switchTab("forensics");
       if (popKind === "forensics") {
+        switchForensicsSub("network");
         const qPid = Number(urlParams.get("pid") || 0);
         if (qPid > 0) {
           if ($("forensicsPidInput")) $("forensicsPidInput").value = String(qPid);
@@ -5474,6 +5478,12 @@
       drawSparkline();
       populateObservedProcesses();
     }
+    // Non-blocking initial TLS 1.3 3-provider WAN Quorum + offline City/State lookup
+    apiGet("/api/v1/wan_probe").then((wr) => {
+      if (wr && wr.ok && wr.data && $("chipWan")) {
+        $("chipWan").textContent = `WAN · ${wr.data.display || "Offline / Local"}`;
+      }
+    }).catch(() => {});
 
     // Deep-link sub-page & map focus parameters (?fsub=heatmaps&hm=world&zoom_cc=US, ?lsub=decisions, ?ssub=llm, ?folder_modal=1)
     const qFsub = (urlParams.get("fsub") || "").trim();
@@ -5574,6 +5584,22 @@
     return n + " B";
   }
 
+  function fmtV3Timestamp(tsIso, tsEpoch) {
+    let d = null;
+    if (tsEpoch && Number(tsEpoch) > 0) {
+      d = new Date(Number(tsEpoch) * 1000);
+    } else if (tsIso) {
+      const parsed = new Date(tsIso);
+      if (!isNaN(parsed.getTime())) d = parsed;
+    }
+    if (!d) return String(tsIso || "").replace("T", " ").slice(0, 19);
+    if (v3.useUtc) {
+      return d.toISOString().replace("T", " ").slice(0, 19) + "Z";
+    }
+    const pad = (x) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   // --- 2nd Banner Controls: Stacked Pause Row Updates & Red Octagon BLOCK ---
   $("deckPauseUpdates")?.addEventListener("change", () => {
     const on = !!$("deckPauseUpdates").checked;
@@ -5585,15 +5611,12 @@
   });
   $("btnBlockTrafficOctagon")?.addEventListener("click", async () => {
     const currentlyLocked = $("btnBlockTrafficOctagon").classList.contains("lockdown-active");
-    if (!currentlyLocked && !confirm("Activate instant <50ms Emergency External Traffic Lockdown? (Active local LAN administrative sessions remain permitted.)")) return;
-    let res = await apiAction("emergency-lockdown", ["toggle"]);
-    if (!res || !res.ok) {
-      res = await apiIpcOp("emergency_lockdown", { enable: "toggle" });
-    }
+    if (!currentlyLocked && !confirm("Activate instant <50ms Emergency External Traffic Lockdown? (Active local LAN, Tailscale & SSH/XRDP administrative sessions remain permitted.)")) return;
+    const res = await apiAction("emergency-lockdown", ["toggle"]);
     const stRes = await apiGet("/api/v1/status");
     if (stRes.ok) renderStatus(stRes.data);
     if (res && res.ok) {
-      toast(currentlyLocked ? "Released Emergency Traffic Lockdown." : "EMERGENCY BLOCK ACTIVE — External traffic locked down.");
+      toast(currentlyLocked ? "Released Emergency Traffic Lockdown." : "EMERGENCY BLOCK ACTIVE — External traffic locked down in kernel firewall.");
     }
   });
 
@@ -5787,7 +5810,7 @@
         : (r.verdict === "FLAGGED" ? '<span class="badge b-flagged">LOGGED</span>' : '<span class="badge b-allowed">ALLOWED</span>');
       const loc = r.city_state ? `${r.city_state} (${r.cc})` : r.cc;
       return `<tr data-dtidx="${idx}">
-        <td class="mono">${esc((r.ts_iso || "").replace("T", " ").slice(0, 19))}</td>
+        <td class="mono">${esc(fmtV3Timestamp(r.ts_iso, r.ts_epoch))}</td>
         <td class="mono cyan">${esc(r.interface_display)}</td>
         <td>${esc(r.direction === "INBOUND" ? "IN" : "OUT")}</td>
         <td><b>${esc(r.process)}</b> <span class="muted mono">(${r.pid})</span></td>
@@ -5989,14 +6012,17 @@
     const pinsSvg = (world.city_pins || []).map((p, idx) => {
       const col = p.blocked > 0 ? "#ff5672" : "#00e070";
       const showLbl = zoomFactor >= 2.2 || idx < 10;
-      let lblY = -p.lat + Number(pinR) * 0.4;
+      const baseLblY = -p.lat + Number(pinR) * 0.4;
+      let lblY = baseLblY;
       if (showLbl) {
-        const minDy = Number(pinFont) * 1.28;
-        const minDx = Number(pinFont) * 9.5;
-        for (let pass = 0; pass < 5; pass++) {
+        const minDy = Number(pinFont) * 1.42;
+        const minDx = Number(pinFont) * 13.5;
+        for (let pass = 0; pass < 7; pass++) {
           const hit = placedLbls.find((pl) => Math.abs(pl.x - p.lon) < minDx && Math.abs(pl.y - lblY) < minDy);
           if (!hit) break;
-          lblY = hit.y + (idx % 2 === 0 ? minDy : -minDy);
+          const step = Math.ceil((pass + 1) / 2);
+          const sign = ((pass + idx) % 2 === 0) ? 1 : -1;
+          lblY = baseLblY + sign * step * minDy;
         }
         placedLbls.push({ x: p.lon, y: lblY });
       }
@@ -6255,7 +6281,7 @@
     ctx.fillRect(0, 0, w, 36);
     ctx.fillStyle = "#00e070";
     ctx.font = "bold 13px ui-monospace, monospace";
-    ctx.fillText(`SECUREPC v3.0.1 · ${titleText} · ${new Date().toISOString().slice(0, 19)}Z`, 14, 23);
+    ctx.fillText(`SECUREPC v${state.status?.version || BOOT_UI_VERSION} · ${titleText} · ${new Date().toISOString().slice(0, 19)}Z`, 14, 23);
     return cvs.toDataURL("image/png");
   }
 
@@ -6417,7 +6443,7 @@
     $("llmDecisionsTbody").innerHTML = rows.map((d) => {
       const sCls = d.status === "BLOCKED" ? "b-blocked" : (d.status === "ALLOWED" ? "b-allowed" : "b-flagged");
       return `<tr>
-        <td class="mono">${esc((d.ts_iso || "").replace("T", " ").slice(0, 19))}</td>
+        <td class="mono">${esc(fmtV3Timestamp(d.ts_iso, d.ts_epoch))}</td>
         <td><span class="badge ${d.severity === "CRITICAL" ? "b-blocked" : "b-flagged"}">${esc(d.severity)}</span></td>
         <td class="mono cyan">${esc(d.verb)}</td>
         <td class="mono"><b>${esc(d.target)}</b></td>
@@ -6536,6 +6562,9 @@
   $("chkUseUtc")?.addEventListener("change", () => {
     v3.useUtc = !!$("chkUseUtc").checked;
     if ($("fTzBadge")) $("fTzBadge").textContent = v3.useUtc ? "ZULU (UTC)" : "LOCAL TZ";
+    renderDataTrackerRows();
+    renderLlmDecisionsTable();
+    if (v3.fSub === "heatmaps") loadForensicHeatmaps();
   });
 
   function applyLlamaRuntimeBadge(rt) {

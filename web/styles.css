@@ -2111,7 +2111,8 @@ body.popout-map-mode.popout-forensics #flowGraphStage {
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
-body.popout-access #pane-forensics > .subtab-bar {
+body.popout-access #pane-forensics > .subnav-bar,
+body.popout-forensics #pane-forensics > .subnav-bar {
   display: none;
 }
 .city-pin-group { cursor: pointer; }

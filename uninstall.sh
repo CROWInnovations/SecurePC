@@ -123,6 +123,8 @@ else
         rm -f "/etc/systemd/system/${unit}"
     done
     systemctl daemon-reload 2>/dev/null || true
+    pkill -u securepc-llm 2>/dev/null || true
+    pkill -f "/usr/local/lib/securepc/bin/securepc-(tray|console)\.py" 2>/dev/null || true
 fi
 
 echo "==> [2/8] Removing isolated SecurePC kernel ftrace instance..."
@@ -189,6 +191,9 @@ for hook in \
     /usr/share/icons/hicolor/128x128/apps/securepc.png \
     /usr/share/icons/hicolor/256x256/apps/securepc.png \
     "${TARGET_HOME:+${TARGET_HOME}/.config/autostart/securepc-tray.desktop}" \
+    /etc/tmpfiles.d/securepc.conf \
+    /etc/sysctl.d/99-securepc-hardening.conf \
+    /etc/ssh/sshd_config.d/99-securepc-hardening.conf \
     /etc/update-motd.d/99-securepc-alerts; do
     if [ -e "${hook}" ] || [ -L "${hook}" ]; then
         run_step rm -f "${hook}"
@@ -232,11 +237,19 @@ if [ -d "${INSTALL_ROOT}" ]; then
 fi
 
 echo "==> [8/8] Handling logs, GeoIP data & /etc/securepc configuration..."
+if id -u securepc-llm >/dev/null 2>&1; then
+    run_step userdel securepc-llm 2>/dev/null || true
+fi
+if [ -d /run/securepc ]; then
+    run_step rm -rf /run/securepc
+fi
 if [ "${PURGE_LOGS}" -eq 1 ]; then
     run_step rm -rf /var/log/securepc /var/lib/securepc /etc/securepc
     echo "  Purged /var/log/securepc, /var/lib/securepc, and /etc/securepc."
 else
-    rm -f /var/lib/securepc/active-backend 2>/dev/null || true
+    if [ -e /var/lib/securepc/active-backend ] || [ -e /var/lib/securepc/emergency_lockdown.state ]; then
+        run_step rm -f /var/lib/securepc/active-backend /var/lib/securepc/emergency_lockdown.state
+    fi
     echo "  Preserved /var/log/securepc and /etc/securepc (pass --purge to delete)."
 fi
 

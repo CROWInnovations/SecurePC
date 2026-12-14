@@ -34,8 +34,8 @@ from typing import Optional
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAR_LIB_DIR = "/var/lib/securepc"
 LOG_DIR_VAR = "/var/log/securepc"
-SECUREPC_VERSION = "3.0.1"
-for _vf in ("/usr/local/lib/securepc/VERSION", os.path.join(BASE_DIR, "VERSION")):
+SECUREPC_VERSION = "3.0.2"
+for _vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
     if os.path.isfile(_vf):
         try:
             with open(_vf, "r", encoding="utf-8") as _f:

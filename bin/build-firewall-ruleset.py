@@ -396,7 +396,12 @@ def _pf_port_set(items: list[tuple[int, int]]) -> str:
     return "{ " + ", ".join(parts) + " }"
 
 
-def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_uids: list[tuple[str, int]]) -> str:
+def generate_nftables(
+    cfg: dict[str, str],
+    sets: dict[str, list[str]],
+    sandbox_uids: list[tuple[str, int]],
+    lockdown_active: bool = False,
+) -> str:
     enable_v6 = cfg.get("ENABLE_IPV6", "1") == "1"
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
     block_quic = cfg.get("BLOCK_PUBLIC_QUIC", "1") == "1"
@@ -516,11 +521,41 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
         "    }",
     ])
 
-    # Emergency instant lockdown chain (toggled atomically in <50ms by BLOCK TRAFFIC button)
-    out.extend([
-        "    chain emergency_lockdown {",
-        "    }",
-    ])
+    # Emergency instant lockdown chain (toggled atomically in <50ms by BLOCK button and persisted across reloads)
+    out.append("    chain emergency_lockdown {")
+    if lockdown_active:
+        out.extend([
+            "        ip saddr @lan_v4 return",
+            "        ip daddr @lan_v4 return",
+            "        ip saddr 100.64.0.0/10 return",
+            "        ip daddr 100.64.0.0/10 return",
+            "        ip saddr @temp_allow_v4 return",
+            "        ip daddr @temp_allow_v4 return",
+        ])
+        if sets["custom_allow_v4"]:
+            out.extend([
+                "        ip saddr @custom_allow_v4 return",
+                "        ip daddr @custom_allow_v4 return",
+            ])
+        if enable_v6:
+            out.extend([
+                "        ip6 saddr @lan_v6 return",
+                "        ip6 daddr @lan_v6 return",
+                "        ip6 saddr @temp_allow_v6 return",
+                "        ip6 daddr @temp_allow_v6 return",
+            ])
+            if sets["custom_allow_v6"]:
+                out.extend([
+                    "        ip6 saddr @custom_allow_v6 return",
+                    "        ip6 daddr @custom_allow_v6 return",
+                ])
+        out.extend([
+            "        ct state established,related tcp sport { 22, 3389 } return",
+            "        ct state established,related tcp dport { 22, 3389 } return",
+            '        limit rate 120/minute burst 40 packets log prefix "[SECUREPC-BLK:LOCKDOWN] " level warn',
+            "        counter drop",
+        ])
+    out.append("    }")
 
     # Shared Egress Enforcement Chain (invoked by both host output and container forward)
     out.append("    chain egress_enforce {")
@@ -647,6 +682,8 @@ def generate_nftables(cfg: dict[str, str], sets: dict[str, list[str]], sandbox_u
     if enable_v6 and sets["custom_allow_v6"]:
         out.append('        ip6 saddr @custom_allow_v6 ct state new limit rate 600/minute burst 200 packets log prefix "[SECUREPC-IN:ALLOW] " level warn')
         out.append("        ip6 saddr @custom_allow_v6 accept")
+
+    out.append("        jump emergency_lockdown")
 
     out.append("        ip saddr @dyn_blk_v4 jump blk_inbound")
     if enable_v6:
@@ -805,7 +842,9 @@ def generate_ipset_restore(cfg: dict[str, str], sets: dict[str, list[str]]) -> s
     add_swapped_set("securepc_ru_all", "inet", 8192, 131072, sets["ru_v4"])
     add_swapped_set("securepc_ir_all", "inet", 4096, 65536, sets["ir_v4"])
     add_swapped_set("securepc_me_all", "inet", 8192, 131072, sets["me_v4"])
+    add_swapped_set("securepc_extra_geo", "inet", 4096, 131072, sets["extra_geo_v4"])
     lines.append("create securepc_dyn_blk hash:ip family inet hashsize 1024 maxelem 65536 timeout 3600 -exist")
+    lines.append("create securepc_temp_allow hash:net family inet hashsize 1024 maxelem 65536 timeout 900 -exist")
 
     if enable_v6:
         add_swapped_set("securepc6_lan", "inet6", 1024, 65536, sets["lan_v6"])
@@ -816,7 +855,9 @@ def generate_ipset_restore(cfg: dict[str, str], sets: dict[str, list[str]]) -> s
         add_swapped_set("securepc6_ru_all", "inet6", 4096, 131072, sets["ru_v6"])
         add_swapped_set("securepc6_ir_all", "inet6", 4096, 131072, sets["ir_v6"])
         add_swapped_set("securepc6_me_all", "inet6", 4096, 131072, sets["me_v6"])
+        add_swapped_set("securepc6_extra_geo", "inet6", 4096, 131072, sets["extra_geo_v6"])
         lines.append("create securepc6_dyn_blk hash:ip family inet6 hashsize 1024 maxelem 65536 timeout 3600 -exist")
+        lines.append("create securepc6_temp_allow hash:net family inet6 hashsize 1024 maxelem 65536 timeout 900 -exist")
 
     return "\n".join(lines) + "\n"
 
@@ -881,10 +922,13 @@ def generate_iptables_family(
     sandbox_uids: list[tuple[str, int]],
     ipv6: bool = False,
     include_nfqueue: bool = True,
+    lockdown_active: bool = False,
 ) -> tuple[list[str], str]:
     prefix = "SECUREPC6" if ipv6 else "SECUREPC"
     set_pfx = "securepc6" if ipv6 else "securepc"
     block_doh = cfg.get("BLOCK_DOH_DOT", "1") == "1"
+    block_quic = cfg.get("BLOCK_PUBLIC_QUIC", "1") == "1"
+    sys_dns_only = cfg.get("ENFORCE_SYSTEM_DNS_ONLY", "0") == "1"
     block_pub_ssh = cfg.get("BLOCK_PUBLIC_SSH", "1") == "1"
     default_drop_in = cfg.get("DEFAULT_DROP_INBOUND", "1") == "1"
     allow_lan_in = cfg.get("ALLOW_LAN_INBOUND", "1") == "1"
@@ -908,8 +952,10 @@ def generate_iptables_family(
         (f"{prefix}_BLK_IR_IP", "IR-IP"),
         (f"{prefix}_BLK_ME_DOM", "ME-DOM"),
         (f"{prefix}_BLK_ME_IP", "ME-IP"),
+        (f"{prefix}_BLK_EXTRA_GEO", "GEO-POLICY"),
         (f"{prefix}_BLK_DOH", "DOH-BYPASS"),
         (f"{prefix}_BLK_PUB_SSH", "PUBLIC-SSH"),
+        (f"{prefix}_BLK_TRIPWIRE", "TRIPWIRE"),
         (f"{prefix}_BLK_CUSTOM", "CUSTOM-BLK"),
         (f"{prefix}_BLK_SANDBOX", "SANDBOX-UID"),
     ]
@@ -918,8 +964,10 @@ def generate_iptables_family(
         f"{prefix}_IN",
         f"{prefix}_FWD",
         f"{prefix}_EGRESS",
+        f"{prefix}_LOCKDOWN",
         f"{prefix}_DNS_DPI",
         f"{prefix}_LOG_OUT",
+        f"{prefix}_BLK_QUIC",
         f"{prefix}_BLK_INBOUND",
         f"{prefix}_BLK_UNSOL_IN",
     ] + [c for c, _ in blk_pairs]
@@ -937,6 +985,25 @@ def generate_iptables_family(
             lines.append(f"-A {b_ch} -j REJECT --reject-with {icmp_unreach}")
         else:
             lines.append(f"-A {b_ch} -j DROP")
+
+    lines.append(f"-A {prefix}_BLK_QUIC -j REJECT --reject-with {icmp_unreach}")
+
+    if lockdown_active:
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_lan src -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_lan dst -j RETURN")
+        if not ipv6:
+            lines.append(f"-A {prefix}_LOCKDOWN -s 100.64.0.0/10 -j RETURN")
+            lines.append(f"-A {prefix}_LOCKDOWN -d 100.64.0.0/10 -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_temp_allow src -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_temp_allow dst -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_custom_allow src -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -m set --match-set {set_pfx}_custom_allow dst -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -p tcp -m multiport --sports 22,3389 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN")
+        lines.append(f"-A {prefix}_LOCKDOWN -p tcp -m multiport --dports 22,3389 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN")
+        lines.append(
+            f'-A {prefix}_LOCKDOWN -m limit --limit 120/min --limit-burst 40 -j LOG --log-prefix "[SECUREPC-BLK:LOCKDOWN] " --log-level 4'
+        )
+        lines.append(f"-A {prefix}_LOCKDOWN -j DROP")
 
     lines.append(
         f'-A {prefix}_BLK_INBOUND -m limit --limit 120/min --limit-burst 40 -j LOG --log-prefix "[SECUREPC-BLK:INBOUND] " --log-level 4'
@@ -962,6 +1029,8 @@ def generate_iptables_family(
 
     # Shared Egress Chain (host OUTPUT + Docker/container FORWARD)
     eg = f"{prefix}_EGRESS"
+    lines.append(f"-A {eg} -j {prefix}_LOCKDOWN")
+    lines.append(f"-A {eg} -m set --match-set {set_pfx}_temp_allow dst -j RETURN")
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_custom_allow dst -j RETURN")
     if block_doh:
         lines.append(f"-A {eg} -p tcp --dport 853 -j {prefix}_BLK_DOH")
@@ -978,6 +1047,7 @@ def generate_iptables_family(
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_ru_all dst -j {prefix}_BLK_RU_IP")
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_ir_all dst -j {prefix}_BLK_IR_IP")
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_me_all dst -j {prefix}_BLK_ME_IP")
+    lines.append(f"-A {eg} -m set --match-set {set_pfx}_extra_geo dst -j {prefix}_BLK_EXTRA_GEO")
 
     # Inspect DNS queries before LAN return
     lines.append(f"-A {eg} -p udp -m multiport --dports 53,5353 -j {prefix}_DNS_DPI")
@@ -989,9 +1059,27 @@ def generate_iptables_family(
     )
     lines.append(f"-A {eg} -m set --match-set {set_pfx}_lan dst -j RETURN")
 
+    # Outbound Public-Port Tripwire (placed strictly AFTER LAN exemption and BEFORE BLOCK_PUBLIC_SSH)
+    if cfg.get("ENABLE_PUBLIC_PORT_TRIPWIRE", "1") == "1":
+        tw_ports = parse_port_spec(cfg.get("PUBLIC_TRIPWIRE_PORTS", "20,21,22,23,3389,666"))
+        for ch_ports in _ipt_port_chunks(tw_ports):
+            lines.append(f"-A {eg} -p tcp -m multiport --dports {ch_ports} -j {prefix}_BLK_TRIPWIRE")
+            lines.append(f"-A {eg} -p udp -m multiport --dports {ch_ports} -j {prefix}_BLK_TRIPWIRE")
+
     # Default-block outbound SSH (TCP 22) to all Public Internet IPs & domains
     if block_pub_ssh:
         lines.append(f"-A {eg} -p tcp --dport 22 -j {prefix}_BLK_PUB_SSH")
+
+    if sys_dns_only:
+        if ipv6:
+            lines.append(f"-A {eg} -p udp --dport 53 -j {prefix}_BLK_DOH")
+            lines.append(f"-A {eg} -p tcp --dport 53 -j {prefix}_BLK_DOH")
+        else:
+            lines.append(f"-A {eg} ! -d 100.64.0.0/10 -p udp --dport 53 -j {prefix}_BLK_DOH")
+            lines.append(f"-A {eg} ! -d 100.64.0.0/10 -p tcp --dport 53 -j {prefix}_BLK_DOH")
+
+    if block_quic:
+        lines.append(f"-A {eg} -p udp --dport 443 -j {prefix}_BLK_QUIC")
 
     # Log NEW public internet connections
     lines.append(f"-A {eg} -m conntrack --ctstate NEW -j {prefix}_LOG_OUT")
@@ -1013,6 +1101,12 @@ def generate_iptables_family(
     lines.append(f"-A {prefix}_OUT -o lo -j RETURN")
     lines.append(f"-A {prefix}_OUT -d {lo_dst} -j RETURN")
     lines.append(f"-A {prefix}_OUT -m conntrack --ctstate INVALID -j DROP")
+    try:
+        llm_pw = pwd.getpwnam("securepc-llm")
+        if llm_pw.pw_uid > 0:
+            lines.append(f"-A {prefix}_OUT -m owner --uid-owner {llm_pw.pw_uid} -j {prefix}_BLK_SANDBOX")
+    except Exception:
+        pass
     for uname, uid in sandbox_uids:
         lines.append(f"-A {prefix}_OUT -m owner --uid-owner {uid} -m set --match-set {set_pfx}_lan dst -j RETURN")
         lines.append(f"-A {prefix}_OUT -m owner --uid-owner {uid} -j {prefix}_BLK_SANDBOX")
@@ -1039,9 +1133,14 @@ def generate_iptables_family(
             lines.append(f"-A {prefix}_IN -p icmp --icmp-type {v4_t} -j RETURN")
 
     lines.append(
+        f'-A {prefix}_IN -m set --match-set {set_pfx}_temp_allow src -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:ALLOW] " --log-level 4'
+    )
+    lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_temp_allow src -j RETURN")
+    lines.append(
         f'-A {prefix}_IN -m set --match-set {set_pfx}_custom_allow src -m conntrack --ctstate NEW -m limit --limit 600/min --limit-burst 200 -j LOG --log-prefix "[SECUREPC-IN:ALLOW] " --log-level 4'
     )
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_custom_allow src -j RETURN")
+    lines.append(f"-A {prefix}_IN -j {prefix}_LOCKDOWN")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_dyn_blk src -j {prefix}_BLK_INBOUND")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_custom_blk src -j {prefix}_BLK_INBOUND")
     if not ipv6:
@@ -1051,6 +1150,7 @@ def generate_iptables_family(
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_ru_all src -j {prefix}_BLK_INBOUND")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_ir_all src -j {prefix}_BLK_INBOUND")
     lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_me_all src -j {prefix}_BLK_INBOUND")
+    lines.append(f"-A {prefix}_IN -m set --match-set {set_pfx}_extra_geo src -j {prefix}_BLK_INBOUND")
 
     if default_drop_in:
         if ipv6:
@@ -1189,15 +1289,17 @@ def main() -> int:
     ap.add_argument("--conf-dir", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--no-nfqueue", action="store_true", help="Omit NFQUEUE rules (fallback for kernels without xt_NFQUEUE)")
+    ap.add_argument("--lockdown-state", default="/var/lib/securepc/emergency_lockdown.state")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, mode=0o750, exist_ok=True)
     cfg = parse_conf(os.path.join(args.conf_dir, "securepc.conf"))
     sets = load_all_sets(args.lists_dir, args.conf_dir, cfg=cfg)
     sandbox_uids = resolve_existing_uids(cfg.get("SANDBOX_LAN_ONLY_USERS", ""))
+    lockdown_active = bool(args.lockdown_state and os.path.isfile(args.lockdown_state))
 
     if args.backend == "nftables":
-        nft_text = generate_nftables(cfg, sets, sandbox_uids)
+        nft_text = generate_nftables(cfg, sets, sandbox_uids, lockdown_active=lockdown_active)
         out_path = os.path.join(args.out_dir, "securepc.nft")
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(nft_text)
@@ -1207,10 +1309,10 @@ def main() -> int:
     if args.backend == "iptables":
         ipset_text = generate_ipset_restore(cfg, sets)
         chains4, ipt4_text = generate_iptables_family(
-            cfg, sandbox_uids, ipv6=False, include_nfqueue=(not args.no_nfqueue)
+            cfg, sandbox_uids, ipv6=False, include_nfqueue=(not args.no_nfqueue), lockdown_active=lockdown_active
         )
         chains6, ipt6_text = generate_iptables_family(
-            cfg, sandbox_uids, ipv6=True, include_nfqueue=(not args.no_nfqueue)
+            cfg, sandbox_uids, ipv6=True, include_nfqueue=(not args.no_nfqueue), lockdown_active=lockdown_active
         )
 
         with open(os.path.join(args.out_dir, "securepc-ipset.restore"), "w", encoding="utf-8") as f:

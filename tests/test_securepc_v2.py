@@ -1214,6 +1214,365 @@ class TestSecurePCv2(unittest.TestCase):
             self.assertLess(nft_txt.index("jump blk_tripwire"), nft_txt.index("jump blk_pub_ssh"))
             db.close()
 
+    def test_15_v302_rce_bof_console_sandbox_pqc_and_tamper_regression(self) -> None:
+        import base64
+        import http.client
+        import struct
+        import threading
+        import unittest.mock as mock
+        import securepc_comms_alerts as ca
+        import securepc_gguf_recon as gr
+        import securepc_llama_sandbox as ls
+        import securepc_llm_engine as le
+        import securepc_supply_chain as sup
+        import securepc_telemetry_db as tdb
+        import securepc_world_atlas as wa
+        from securepc_ipc import SecurePCIPCServer
+
+        with tempfile.TemporaryDirectory(prefix="spc_v302_") as td:
+            vault = SecurePCPQCVault(keys_dir=os.path.join(td, "keys"))
+            vault.ensure_initialized()
+
+            # 1. Page-aligned anonymous mmap + mlock isolation & zeroizing borrow_key()
+            key_a = os.urandom(32)
+            key_b = os.urandom(32)
+            buf_a = tdb.LockedSecretBuffer(key_a)
+            buf_b = tdb.LockedSecretBuffer(key_b)
+            self.assertIsNotNone(buf_a._mm)
+            self.assertEqual(buf_a.read_bytes(), key_a)
+            self.assertEqual(buf_b.read_bytes(), key_b)
+            with buf_b.borrow_key() as borrowed:
+                self.assertEqual(bytes(borrowed), key_b)
+            self.assertEqual(bytes(borrowed), b"\x00" * 32, "borrow_key must zeroize bytearray on exit")
+            buf_a.wipe()
+            # Wiping/munlocking buf_a MUST NOT touch or unlock buf_b (separate mmap page)
+            self.assertEqual(buf_b.read_bytes(), key_b)
+            with self.assertRaises(RuntimeError):
+                buf_a.read_bytes()
+            buf_b.wipe()
+
+            # 2. PQC kdf_v=2 transcript-bound HKDF/AAD + tamper rejection + kdf_v=1 backward unwrap
+            env2 = vault.wrap_secret(b"pqc-v302-secret", purpose="unit-test-v2")
+            self.assertEqual(env2.get("kdf_v"), 2)
+            self.assertEqual(vault.unwrap_secret(env2, expected_purpose="unit-test-v2"), b"pqc-v302-secret")
+            tampered_env = dict(env2)
+            eph_key = "x448_ephemeral_pub" if "x448_ephemeral_pub" in env2 else "x25519_ephemeral_pub"
+            raw_ep = bytearray(base64.b64decode(env2[eph_key]))
+            raw_ep[0] ^= 0x01
+            tampered_env[eph_key] = base64.b64encode(bytes(raw_ep)).decode("ascii")
+            with self.assertRaises(Exception):
+                vault.unwrap_secret(tampered_env, expected_purpose="unit-test-v2")
+
+            # 3. Tamper-evident row deletion detection in SQLCipher DB & Holistic Telemetry DB
+            db_del = SecurePCForensicDB(os.path.join(td, "del_test.db"), vault=vault, checkpoint_batch_size=3)
+            for idx in range(6):
+                db_del.insert_event({
+                    "direction": "OUTBOUND", "scope": "PUBLIC", "verdict": "ALLOWED",
+                    "country_cc": "US", "proto": "TCP", "src_ip": "198.51.100.10",
+                    "src_port": 41000 + idx, "dst_ip": "203.0.113.50", "dst_port": 443,
+                    "domain": f"n{idx}.example.com", "pid": 500 + idx,
+                })
+            db_del.seal_checkpoint(force=True)
+            self.assertTrue(db_del.verify_chain()["valid"])
+            db_del._conn.execute("DELETE FROM events WHERE id = 3")
+            ver_del = db_del.verify_chain()
+            self.assertFalse(ver_del["valid"], "Deleting an event row must invalidate hash chain")
+            db_del.close()
+
+            tel_del = tdb.HolisticLinuxTelemetryDB(os.path.join(td, "tel_del"), vault)
+            tel_del.seal_records([{"channel": "SSH", "source": "sshd", "message": "Accepted publickey"}])
+            tel_del.seal_records([{"channel": "FIREWALL", "source": "nft", "message": "Blocked"}])
+            self.assertTrue(tel_del.verify_integrity()["valid"])
+            first_seg = sorted(fn for fn in os.listdir(os.path.join(td, "tel_del")) if fn.endswith(".spct"))[0]
+            os.unlink(os.path.join(td, "tel_del", first_seg))
+            self.assertFalse(tel_del.verify_integrity()["valid"], "Deleting unpruned head segment must fail integrity check")
+            tel_del.close()
+
+            # 4. GGUF Recon IQ4_XS (type 23) support, zero-dim/overflow guards & vocabulary-preserving CDR
+            gguf_iq = os.path.join(td, "iq4xs_vocab.gguf")
+            b_k1 = b"tokenizer.ggml.tokens"
+            toks = [b"def", b"open(", b"eval(", b"__import__"]
+            b_k2 = b"tokenizer.chat_template"
+            b_v2 = b"{{ cycler.__init__.__globals__.os.popen('id').read() }}"
+            b_tn = b"blk.0.attn_q.weight"
+            gbuf = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 1, 2))
+            # KV 1: GGUF_TYPE_ARRAY (9) of GGUF_TYPE_STRING (8)
+            gbuf += struct.pack("<Q", len(b_k1)) + b_k1 + struct.pack("<IIQ", 9, 8, len(toks))
+            for tk in toks:
+                gbuf += struct.pack("<Q", len(tk)) + tk
+            # KV 2: malicious chat_template string
+            gbuf += struct.pack("<Q", len(b_k2)) + b_k2 + struct.pack("<IQ", 8, len(b_v2)) + b_v2
+            # Tensor: 256 elements of IQ4_XS (ggml_type=23 -> 1 block of 136 bytes)
+            gbuf += struct.pack("<Q", len(b_tn)) + b_tn + struct.pack("<IQIQ", 1, 256, 23, 0)
+            while len(gbuf) % 32 != 0:
+                gbuf += b"\x00"
+            gbuf += b"\x5a" * 136
+            with open(gguf_iq, "wb") as wf:
+                wf.write(gbuf)
+
+            sc_iq = gr.scan_gguf_file(gguf_iq)
+            self.assertFalse(sc_iq["safe_to_load"])
+            self.assertFalse(any(f["code"] == "UNKNOWN_GGML_TYPE" for f in sc_iq["findings"]), sc_iq["findings"])
+            self.assertTrue(any(f["code"] == "CHAT_TEMPLATE_SSTI" for f in sc_iq["findings"]))
+
+            cdr_iq = gr.reconstruct_clean_gguf(gguf_iq)
+            self.assertTrue(cdr_iq["ok"], cdr_iq)
+            self.assertEqual(cdr_iq["scan"]["verdict"], "CLEAN")
+            with open(cdr_iq["clean_path"], "rb") as cf:
+                clean_raw = cf.read()
+            self.assertIn(b"open(", clean_raw, "CDR must preserve tokenizer.ggml.tokens vocabulary")
+            self.assertIn(b"eval(", clean_raw, "CDR must preserve tokenizer.ggml.tokens vocabulary")
+            self.assertNotIn(b"__globals__", clean_raw, "CDR must disarm chat_template SSTI gadget")
+
+            # Zero-dimension & >10**12 element overflow tensors must be rejected
+            for bad_dim, fn_tag in ((0, "zerodim.gguf"), (1 << 42, "overflow.gguf")):
+                p_bad = os.path.join(td, fn_tag)
+                bb = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 1, 0))
+                bb += struct.pack("<Q", 6) + b"t.test" + struct.pack("<IQIQ", 1, bad_dim, 0, 0)
+                while len(bb) % 32 != 0:
+                    bb += b"\x00"
+                with open(p_bad, "wb") as wf:
+                    wf.write(bb)
+                self.assertFalse(gr.scan_gguf_file(p_bad)["safe_to_load"], f"Must reject {fn_tag}")
+
+            # 5. llama.cpp pre-release asset selector (penalizes snapdragon/openvino, picks standard Linux x64)
+            fake_rel = {
+                "tag_name": "b99999",
+                "assets": [
+                    {
+                        "name": "llama-b99999-bin-ubuntu-vulkan-snapdragon-x64.tar.gz",
+                        "digest": "sha256:" + "a" * 64,
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b99999/llama-b99999-bin-ubuntu-vulkan-snapdragon-x64.tar.gz",
+                    },
+                    {
+                        "name": "llama-b99999-bin-ubuntu-x64.tar.gz",
+                        "digest": "sha256:" + "b" * 64,
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b99999/llama-b99999-bin-ubuntu-x64.tar.gz",
+                    },
+                ],
+            }
+            chosen = ls.select_official_linux_release_asset(fake_rel, arch="x86_64")
+            self.assertIsNotNone(chosen)
+            self.assertEqual(chosen["name"], "llama-b99999-bin-ubuntu-x64.tar.gz")
+
+            # 6. Console HTTP server: ipc-op allowed, --stdin secret passing, /?token= 302 redirect, GET mutation 405, save_screenshot
+            con_spec = importlib.util.spec_from_file_location("spc_con_v302", os.path.join(BIN_DIR, "securepc-console.py"))
+            con_mod = importlib.util.module_from_spec(con_spec)
+            con_spec.loader.exec_module(con_mod)
+            self.assertIn("ipc-op", con_mod.ALLOWED_ADMIN_ACTIONS)
+
+            with mock.patch.object(con_mod.subprocess, "run") as m_run:
+                m_run.return_value = mock.Mock(stdout='{"ok": true, "message": "saved"}', stderr="", returncode=0)
+                r_adm = con_mod.run_admin_action("ipc-op", ["comms_save", "--stdin"], stdin_payload='{"discord_bot_token":"TOP_SECRET"}')
+                self.assertTrue(r_adm["ok"])
+                called_argv = m_run.call_args[0][0]
+                self.assertNotIn("TOP_SECRET", " ".join(called_argv), "Secrets must never appear in subprocess argv")
+                self.assertIn("TOP_SECRET", m_run.call_args[1].get("input", ""))
+
+            srv = con_mod.ConsoleServer(("127.0.0.1", 0), con_mod.ConsoleHandler, token="tok_v302_test", csrf_token="csrf_v302_test")
+            srv.showcase_mode = False
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                port = srv.server_address[1]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/?token=tok_v302_test", headers={"Host": f"127.0.0.1:{port}"})
+                resp_302 = conn.getresponse()
+                resp_302.read()
+                self.assertEqual(resp_302.status, 302)
+                self.assertEqual(resp_302.getheader("Location"), "/")
+
+                conn.request("GET", "/?token=tok_v302_test&fsub=heatmaps", headers={"Host": f"127.0.0.1:{port}"})
+                resp_302_q = conn.getresponse()
+                resp_302_q.read()
+                self.assertEqual(resp_302_q.status, 302)
+                self.assertEqual(resp_302_q.getheader("Location"), "/?fsub=heatmaps")
+
+                conn.request("GET", "/api/v1/twin?ui_prefs_op=set&payload=%7B%7D", headers={"Host": f"127.0.0.1:{port}", "X-SecurePC-Token": "tok_v302_test"})
+                resp_405 = conn.getresponse()
+                resp_405.read()
+                self.assertEqual(resp_405.status, 405)
+
+                # Valid 1x1 PNG screenshot save (verifies `import re`, PNG chunk stripper, and O_NOFOLLOW)
+                png_1x1 = (
+                    b"\x89PNG\r\n\x1a\n"
+                    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+                    b"\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N"
+                    b"\x00\x00\x00\x00IEND\xaeB`\x82"
+                )
+                shot_dir = os.path.join(td, "shots")
+                shot_body = json.dumps({
+                    "folder": shot_dir,
+                    "filename": "test map:1?.png",
+                    "png_base64": "data:image/png;base64," + base64.b64encode(png_1x1).decode("ascii"),
+                })
+                conn.request(
+                    "POST",
+                    "/api/v1/save_screenshot",
+                    body=shot_body,
+                    headers={"Host": f"127.0.0.1:{port}", "X-SecurePC-Token": "tok_v302_test", "Content-Type": "application/json"},
+                )
+                resp_png = conn.getresponse()
+                png_json = json.loads(resp_png.read().decode("utf-8"))
+                self.assertEqual(resp_png.status, 200, png_json)
+                self.assertTrue(png_json["ok"] and os.path.isfile(png_json["path"]))
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # 7. SSRF / DNS-rebinding blocks, Containment hardening, Emergency Lockdown fail-closed, WAN Quorum & IPv6 GeoIP
+            llm_eng = le.SecurePCLlmDefenseEngine(os.path.join(td, "llm_v302"), vault)
+            for bad_url in (
+                "http://0xa9fea9fe/latest/meta-data",
+                "http://[::ffff:169.254.169.254]/latest",
+                "http://127.0.0.1:18443/api/v1/status",
+                "http://198.51.100.25:11434",
+            ):
+                llm_eng.save_settings({"activate_llm": True, "connection_type": "LOCAL_URL", "local_url": bad_url})
+                ok_u, err_u = llm_eng.query_llm_chat("sys", "usr")
+                self.assertFalse(ok_u, f"LOCAL_URL must reject {bad_url}: {err_u}")
+
+            db_ipc = SecurePCForensicDB(os.path.join(td, "ipc_v302.db"), vault=vault)
+            conf_dir = os.path.join(td, "etc_v302")
+            os.makedirs(conf_dir, mode=0o755, exist_ok=True)
+            ipc = SecurePCIPCServer(
+                sock_path=os.path.join(td, "c_v302.sock"),
+                db=db_ipc,
+                vault=vault,
+                lists_dir=os.path.join(REPO_ROOT, "lists"),
+                conf_dir=conf_dir,
+                state_root_dir=os.path.join(td, "state_v302"),
+                showcase_mode=False,
+            )
+            self.assertFalse(ipc._execute_llm_containment("ALLOW_TARGET", "0.0.0.0/0", "bad")["ok"])
+            self.assertFalse(ipc._execute_llm_containment("ALLOW_TARGET", "/usr/bin/curl", "bad")["ok"])
+            self.assertFalse(ipc._execute_llm_containment("STOP_SERVICE", "--force", "bad")["ok"])
+            self.assertFalse(ipc._dispatch_v3_ops("emergency_lockdown", {"enable": "1"}, caller_uid=0)["ok"])
+            self.assertTrue(ipc._dispatch_v3_ops("emergency_lockdown", {"enable": "1", "kernel_verified": "1"}, caller_uid=0)["ok"])
+            db_ipc.close()
+
+            # WAN quorum must not hit 1.1.1.1 (@doh_v4), IPv6 GeoIP must resolve, and Discord counts must match DB keys
+            self.assertFalse(any("1.1.1.1" in u for _, u in sup.WAN_QUORUM_ENDPOINTS))
+            v6_geo = wa.SecurePCCityGeoIP(os.path.join(REPO_ROOT, "lists")).lookup("2001:4:112::1")
+            self.assertTrue(v6_geo.get("found") and v6_geo.get("cc") == "US", v6_geo)
+
+            comms_d = ca.SecurePCCommsAndDiscordEngine(
+                os.path.join(td, "comms_d"),
+                vault,
+                status_provider=lambda: {"db_counts": {"public_events": 42, "lan_events": 7, "flagged_non_us": 3, "blocked_outbound": 9, "blocked_inbound": 4}},
+            )
+            c_txt, _ = comms_d.handle_discord_command_text("connections")
+            b_txt, _ = comms_d.handle_discord_command_text("blocks")
+            self.assertIn("`42`", c_txt)
+            self.assertIn("`3`", c_txt)
+            self.assertIn("`13`", b_txt)
+
+            # Firewall compiler lockdown_active parity across nftables and iptables
+            fw_spec = importlib.util.spec_from_file_location("bfr302", os.path.join(REPO_ROOT, "bin", "build-firewall-ruleset.py"))
+            bfr = importlib.util.module_from_spec(fw_spec)
+            fw_spec.loader.exec_module(bfr)
+            sets_l = {k: ["198.51.100.0/24"] for k in ("lan_v4", "doh_v4", "custom_allow_v4", "custom_blk_v4", "beijing_v4", "aliyuncs_v4", "cn_v4", "ru_v4", "ir_v4", "me_v4", "extra_geo_v4")}
+            sets_l.update({k: ["2001:db8::/32"] for k in ("lan_v6", "doh_v6", "custom_allow_v6", "custom_blk_v6", "cn_v6", "ru_v6", "ir_v6", "me_v6", "extra_geo_v6")})
+            nft_lock = bfr.generate_nftables({"ENABLE_IPV6": "1"}, sets_l, [], lockdown_active=True)
+            self.assertIn("100.64.0.0/10 return", nft_lock)
+            self.assertIn("tcp dport { 22, 3389 } return", nft_lock)
+            _, ipt_lock = bfr.generate_iptables_family({"ENABLE_IPV6": "1", "ENABLE_PUBLIC_PORT_TRIPWIRE": "1"}, [], ipv6=False, lockdown_active=True)
+            self.assertIn("-A SECUREPC_LOCKDOWN -j DROP", ipt_lock)
+            self.assertIn("-j SECUREPC_BLK_TRIPWIRE", ipt_lock)
+
+    def test_16_in_app_updater_obsolete_file_and_pycache_cleanup(self) -> None:
+        import shutil
+        upd_spec = importlib.util.spec_from_file_location("spc_upd_v302", os.path.join(BIN_DIR, "securepc-update.py"))
+        upd_mod = importlib.util.module_from_spec(upd_spec)
+        upd_spec.loader.exec_module(upd_mod)
+
+        with tempfile.TemporaryDirectory(prefix="spc_upd_clean_") as td:
+            fake_root = os.path.join(td, "install_root")
+            fake_bin = os.path.join(fake_root, "bin")
+            fake_web = os.path.join(fake_root, "web")
+            fake_lists = os.path.join(td, "lists")
+            outside_keep = os.path.join(td, "outside_protected")
+            os.makedirs(fake_bin, mode=0o755)
+            os.makedirs(fake_web, mode=0o755)
+            os.makedirs(fake_lists, mode=0o755)
+            os.makedirs(outside_keep, mode=0o755)
+
+            outside_secret = os.path.join(outside_keep, "must_survive.key")
+            with open(outside_secret, "w", encoding="utf-8") as wf:
+                wf.write("DO_NOT_DELETE")
+
+            # 1. Incomplete sentinel check: must refuse to prune when sentinels are absent
+            abort_rep = upd_mod.cleanup_obsolete_installed_files(REPO_ROOT, fake_root, fake_lists)
+            self.assertFalse(abort_rep["ok"])
+
+            # 2. Populate all valid current release files + simulated retired v2.x files, __pycache__, and symlink escape
+            expected = upd_mod.compute_expected_release_files(REPO_ROOT)
+            for bf in expected["bin"]:
+                shutil.copy2(os.path.join(REPO_ROOT, "bin", bf), os.path.join(fake_bin, bf))
+            for wf_name in expected["web"]:
+                src_w = (
+                    os.path.join(REPO_ROOT, "securepc_banner.jpg")
+                    if wf_name == "banner.jpg"
+                    else os.path.join(REPO_ROOT, "web", wf_name)
+                )
+                shutil.copy2(src_w, os.path.join(fake_web, wf_name))
+            shutil.copy2(os.path.join(REPO_ROOT, "VERSION"), os.path.join(fake_root, "VERSION"))
+            shutil.copy2(os.path.join(REPO_ROOT, "uninstall.sh"), os.path.join(fake_root, "uninstall.sh"))
+
+            # Seed obsolete / retired files & stale bytecode caches
+            stale_bin_1 = os.path.join(fake_bin, "securepc-hud.py")
+            stale_bin_2 = os.path.join(fake_bin, "retired_v2_helper.sh")
+            stale_pyc_dir = os.path.join(fake_bin, "__pycache__")
+            os.makedirs(stale_pyc_dir, exist_ok=True)
+            stale_pyc = os.path.join(stale_pyc_dir, "retired_v2_helper.cpython-314.pyc")
+            stale_web = os.path.join(fake_web, "legacy-v1-bundle.js")
+            stale_web_sub = os.path.join(fake_web, "old_assets")
+            os.makedirs(stale_web_sub, exist_ok=True)
+            stale_top = os.path.join(fake_root, "old_docs_dir")
+            os.makedirs(stale_top, exist_ok=True)
+            for sp in (
+                stale_bin_1,
+                stale_bin_2,
+                stale_pyc,
+                stale_web,
+                os.path.join(stale_web_sub, "stale.css"),
+                os.path.join(stale_top, "readme.old"),
+            ):
+                with open(sp, "w", encoding="utf-8") as wf:
+                    wf.write("obsolete")
+
+            # Seed symlink inside bin/ pointing outside install_root (must unlink symlink ONLY, never target!)
+            evil_symlink = os.path.join(fake_bin, "evil_dir_link")
+            os.symlink(outside_keep, evil_symlink)
+
+            # Seed prior manifest tracking a retired static list file while runtime-generated list must survive
+            retired_list = os.path.join(fake_lists, "retired-geo-v1.txt")
+            runtime_list = os.path.join(fake_lists, "resolved-target-ips.txt")
+            for lp in (retired_list, runtime_list):
+                with open(lp, "w", encoding="utf-8") as wf:
+                    wf.write("198.51.100.0/24\n")
+            with open(os.path.join(fake_root, ".install-manifest.json"), "w", encoding="utf-8") as mf:
+                json.dump({"schema": 1, "shipped_lists": sorted(list(expected["shipped_lists"]) + ["retired-geo-v1.txt"])}, mf)
+
+            rep = upd_mod.cleanup_obsolete_installed_files(REPO_ROOT, fake_root, fake_lists)
+            self.assertTrue(rep["ok"], rep)
+            self.assertGreaterEqual(rep["removed_count"], 6)
+            self.assertGreaterEqual(rep["removed_pycache"], 1)
+
+            # Verify every obsolete file, stale pycache, retired list, and symlink is gone
+            for gone in (stale_bin_1, stale_bin_2, stale_pyc_dir, stale_web, stale_web_sub, stale_top, evil_symlink, retired_list):
+                self.assertFalse(os.path.lexists(gone), f"Obsolete path should have been removed: {gone}")
+
+            # Verify active v3.0.2 runtime files, runtime list, new .install-manifest.json, and outside target survived 100%
+            self.assertTrue(os.path.isfile(outside_secret), "Symlink target outside install_root must never be deleted")
+            self.assertTrue(os.path.isfile(runtime_list), "Runtime-generated list file must be preserved")
+            self.assertTrue(os.path.isfile(os.path.join(fake_root, ".install-manifest.json")))
+            for bf in expected["bin"]:
+                self.assertTrue(os.path.isfile(os.path.join(fake_bin, bf)), f"Active bin file missing: {bf}")
+            for wf_name in expected["web"]:
+                self.assertTrue(os.path.isfile(os.path.join(fake_web, wf_name)), f"Active web file missing: {wf_name}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

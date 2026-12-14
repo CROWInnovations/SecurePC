@@ -1,4 +1,4 @@
-# SecurePC Linux Upgrade & Multi-Distro Architecture Blueprint (`v2.4.3` -> `v3.0.1`)
+# SecurePC Linux Upgrade & Multi-Distro Architecture Blueprint (`v2.4.3` -> `v3.0.2`)
 
 **Parity Reference:** `WinSecurePC v2.0.5` (Full 1:1 Functional, Visual, Forensic, Sandboxed-LLM, Alerting & CNSA 2.0 PQC Parity)  
 **Target Platforms:** Modern & LTS Linux Desktops, Workstations, and Servers (`x86_64` & `aarch64`) — Debian, Ubuntu, Linux Mint, Pop!_OS, Kali, Fedora, RHEL / Rocky / AlmaLinux, Arch / Manjaro, openSUSE, and Alpine  
@@ -8,11 +8,11 @@
 
 ---
 
-## 1. Executive `v2.4.3` -> `v3.0.1` Parity Matrix
+## 1. Executive `v2.4.3` -> `v3.0.2` Parity Matrix
 
-| Subsystem | `WinSecurePC v2.0.5` Reference Implementation | `SecurePC v3.0.1` Linux Native Implementation | Primary Linux Modules |
+| Subsystem | `WinSecurePC v2.0.5` Reference Implementation | `SecurePC v3.0.2` Linux Native Implementation | Primary Linux Modules |
 | :--- | :--- | :--- | :--- |
-| **Header, Centered LLM Controls, `BLOCK` Octagon & Footer** | Clickable brand logo -> `About`; no `"SERVICE ON"` pill; `NIC` dropdown; `WAN` `City, State (CC)` 3/3 quorum; centered `LLM: Start \| Stop \| Auto` (hidden unless `Activate LLM` is ON); stacked `Pause / Row / Updates`; red `BLOCK TRAFFIC` octagon; `FW` + `↓/↑` speeds moved to bottom footer left of `CNSA 2.0` | Identical 2-banner + bottom-footer geometry and anti-glare soft white/grey palette (`#dae1ea` primary text) across `web/index.html`, `web/styles.css`, `web/app.js`, and `bin/securepc-hud.py` | `web/index.html`, `web/styles.css`, `web/app.js`, `bin/securepc-hud.py` |
+| **Header, Centered LLM Controls, `BLOCK` Octagon & Footer** | Clickable brand logo -> `About`; no `"SERVICE ON"` pill; `NIC` dropdown; `WAN` `City, State (CC)` 3/3 quorum; centered `LLM: Start \| Stop \| Auto` (hidden unless `Activate LLM` is ON); stacked `Pause / Row / Updates`; red `BLOCK TRAFFIC` octagon; `FW` + `↓/↑` speeds moved to bottom footer left of `CNSA 2.0` | Identical 2-banner + bottom-footer geometry and anti-glare soft white/grey palette (`#dae1ea` primary text) across `web/index.html`, `web/styles.css`, `web/app.js`, and `bin/securepc-tray.py` | `web/index.html`, `web/styles.css`, `web/app.js`, `bin/securepc-tray.py` |
 | **4-Sub-Page Red `Forensics` Workspace** | `1. Network Traffic Analysis` (with `🌐 All Browsers` 6-tier multi-account QUIC/HTTPS map), `2. Local System Analysis`, `3. Data Tracker` (deduplicated columns, drag-resize & double-click auto-fit), `4. Forensic Heatmaps` (4 modes + zoom + right-click pivots + `📷 Screenshot` PNG auto-save) | Identical 4 red-underlined sub-pages sharing a zero-shift Zulu/Local timeframe bar, full right-click cross-map context menus, `⧉ Full Screen` pop-out, and 1-click `📷 Screenshot` PNG auto-save | `bin/securepc_forensics.py`, `bin/securepc_browser_quic.py`, `bin/securepc_transfers.py`, `bin/securepc_heatmaps.py`, `web/app.js` |
 | **Sub-National World, State & City Atlas (`3.39M` Ranges)** | `world-countries.bin` (`241` countries), `world-admin1.bin.gz` (`4,588` states/prefectures), `world-cities.bin` (`1,248` cities), `geoip-city.bin.gz` (`3,398,343` IPv4/IPv6 city ranges) | Binary-compatible Python `mmap`/`struct` reader (`bin/securepc_world_atlas.py`) rendering sovereign borders, click-to-zoom state/prefecture outlines, and city IP/domain pins on an interactive HTML5/SVG canvas | `bin/securepc_world_atlas.py`, `lists/world-*.bin*`, `lists/geoip-city.bin.gz`, `web/app.js` |
 | **Deterministic Linux Binary & Package Integrity** | Microsoft `.cat` SHA-256 catalog check, anti-clone root-CA pin, per-PID `svchost` DLL unmasking, loaded DLL audit, VirusTotal v3 | Package manifest digest verification (`dpkg --verify` / `/var/lib/dpkg/info/*.md5sums`, `rpm -Vf`, `pacman -Qkk`, `apk audit`), ELF `PT_GNU_STACK`/`RUNPATH`/IMA signature check, `/proc/<pid>/maps` unsigned/unlinked `.so` injection check, systemd `Unit` unmasking, and popup-first VirusTotal v3 | `bin/securepc_binary_trust.py`, `bin/securepc_forensics.py` |
@@ -25,7 +25,7 @@
 ## 2. Color Palette, Eye-Comfort Contrast & Exact Layout Architecture
 
 ### 2.1 Anti-Glare Obsidian & Cyber-Emerald Design Tokens (`web/styles.css`)
-Pure `#FFFFFF` text causes eye fatigue during extended SOC investigations. `SecurePC v3.0.1` adopts `WinSecurePC v2.0.5`'s calibrated soft white/grey primary text (`#dae1ea` — predominantly crisp white softened with cool slate grey) across every label, table cell, card title, and SVG node:
+Pure `#FFFFFF` text causes eye fatigue during extended SOC investigations. `SecurePC v3.0.2` adopts `WinSecurePC v2.0.5`'s calibrated soft white/grey primary text (`#dae1ea` — predominantly crisp white softened with cool slate grey) across every label, table cell, card title, and SVG node:
 
 | Token | Hex / Value | Purpose |
 | :--- | :--- | :--- |
@@ -45,7 +45,7 @@ Pure `#FFFFFF` text causes eye fatigue during extended SOC investigations. `Secu
 ```mermaid
 flowchart TB
     subgraph TOP["Top Banner (38px Fixed Height · --bright-toprow)"]
-        TL["Left: [Clickable Shield + SECUREPC v3.0.1 -> About] · [NIC Dropdown] · [WAN IP · City, State (CC)] · [Data Total]"]
+        TL["Left: [Clickable Shield + SECUREPC v3.0.2 -> About] · [NIC Dropdown] · [WAN IP · City, State (CC)] · [Data Total]"]
         TC["Center (Auto-Aligned · Hidden Unless Activate LLM = ON): [LLM: ▶ Start | ■ Stop | ↻ Auto]"]
         TR["Right: [● Live N] [● LAN N] [● Blocked N] [● Logged N] [✓ Ack Alerts] [? Help]"]
     end

@@ -20,6 +20,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -197,7 +198,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "3.0.1",
+        version: str = "3.0.2",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
         db_recover_callback: Optional[Callable[[], Any]] = None,
         state_root_dir: str = "",
@@ -242,11 +243,12 @@ class SecurePCIPCServer:
         self._enable_twin_loop: bool = (os.geteuid() == 0) and (not showcase_mode)
         self._daemon_started_epoch: float = time.time()  # SECUREPC_ABOUT_REDESIGN_PATCH_V6
         self._showcase_mode: bool = showcase_mode
-        self._emergency_lockdown: bool = False
         self._state_root = state_root_dir or (
             "/var/lib/securepc" if (os.path.isdir("/var/lib/securepc") and os.access("/var/lib/securepc", os.W_OK))
             else os.path.join(os.path.dirname(self.sock_path) or "/tmp", "spc_state")
         )
+        self._lockdown_state_path = os.path.join(self._state_root, "emergency_lockdown.state")
+        self._emergency_lockdown: bool = (not showcase_mode) and os.path.isfile(self._lockdown_state_path)
         self._llama_mgr: Any = None
         self._llm_engine: Any = None
         self._comms_engine: Any = None
@@ -321,6 +323,14 @@ class SecurePCIPCServer:
         threading.Thread(target=self._rate_sampler_loop, daemon=True, name="spc-rate-sampler").start()
         if self._enable_twin_loop:
             threading.Thread(target=self._system_twin_loop, daemon=True, name="spc-system-twin").start()
+        if not self._showcase_mode:
+            try:
+                self._get_comms_engine()
+                llm_e = self._get_llm_engine()
+                if llm_e.config.get("activate_llm") and llm_e.config.get("saved_mode") == "AUTO":
+                    llm_e.set_mode("AUTO", sweep_trigger=lambda: self._dispatch_v3_ops("llm_sweep", {}, 0))
+            except Exception:
+                pass
 
     def stop(self) -> None:
         self._running = False
@@ -340,14 +350,17 @@ class SecurePCIPCServer:
     @staticmethod
     def _split_ss_endpoint(ep: str) -> tuple[str, int]:
         s = ep.strip()
-        if s.startswith("[") and "]:" in s:
-            addr, prt = s[1:].rsplit("]:", 1)
+        if s.startswith("[") and "]" in s:
+            addr_part, rest = s[1:].split("]", 1)
+            prt = rest.rsplit(":", 1)[1] if ":" in rest else "0"
+            addr = addr_part
         elif ":" in s:
             addr, prt = s.rsplit(":", 1)
         else:
             addr, prt = s, "0"
         if "%" in addr:
             addr = addr.split("%", 1)[0]
+        addr = addr.strip("[]")
         if addr.lower().startswith("::ffff:"):
             addr = addr[7:]
         return addr, (int(prt) if prt.isdigit() else 0)
@@ -462,16 +475,18 @@ class SecurePCIPCServer:
                     pid_snaps[pid] = read_proc_snapshot(pid, deep=False)
                 snap = pid_snaps.get(pid) if pid > 0 else None
 
-                cc = "LAN"
-                c_label = "LAN (Private Network)"
+                cc = "LAN" if scope == "LAN" else "UNK"
+                c_label = "LAN (Private Network)" if scope == "LAN" else "UNKNOWN (Unmapped)"
                 if is_pub and self.geo_db:
                     try:
                         g = self.geo_db.lookup_ip(peer_ip) or {}
-                        cc = str(g.get("country_code") or "US").upper()
-                        c_name = str(g.get("country_name") or COUNTRY_NAMES.get(cc, cc))
-                        c_label = f"{cc} ({c_name})"
+                        raw_cc = str(g.get("country_code") or "").strip().upper()
+                        if raw_cc and raw_cc not in ("UNK", "UNKNOWN", "—"):
+                            cc = raw_cc
+                            c_name = str(g.get("country_name") or COUNTRY_NAMES.get(cc, cc))
+                            c_label = f"{cc} ({c_name})"
                     except Exception:
-                        cc, c_label = "US", "US (United States)"
+                        cc, c_label = "UNK", "UNKNOWN (Unmapped)"
 
                 dom, cert_s = known_dom.get(peer_ip, ("private-lan.local" if scope == "LAN" else "—", "no-tls-cert"))
                 ev_obj: dict[str, Any] = {
@@ -1316,7 +1331,7 @@ class SecurePCIPCServer:
 
         if op == "live":
             req_lim = max(20, min(int(params.get("limit", 200)), 500))
-            estab = self._collect_established_flows()
+            estab = [] if self._showcase_mode else self._collect_established_flows()
             with self._lock:
                 recent = list(self._recent_events)
                 rates = list(self._rate_history)
@@ -2212,29 +2227,49 @@ class SecurePCIPCServer:
 
     def _execute_llm_containment(self, verb: str, target: str, reason: str) -> dict[str, Any]:
         """Safety-gated root containment executor for LLM & operator Allow/Block overrides."""
-        from securepc_llm_engine import LlmActionSafetyGate
+        from securepc_input_guard import reject_cli_option_injection, sanitize_text, validate_safe_domain
+        from securepc_llm_engine import LlmActionSafetyGate, PROTECTED_LINUX_SERVICES
         v = (verb or "").strip().upper()
-        t = (target or "").strip()
+        t = sanitize_text(target or "", max_len=256)
+        clean_reason = sanitize_text(reason or "", max_len=120).replace("\n", " ").replace("\r", " ")
         if self._showcase_mode:
             return {"ok": True, "action": v, "target": t, "showcase": True}
 
+        def _reload_fw_best_effort() -> None:
+            fw_sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "enable-securepc-firewall.sh")
+            if os.geteuid() == 0 and os.path.isfile(fw_sh) and self.conf_dir == "/etc/securepc":
+                subprocess.run([fw_sh, "--quiet"], capture_output=True, timeout=45, check=False)
+
         if v == "ALLOW_TARGET":
-            import ipaddress
-            fn = "allowlist-domains.txt"
             try:
-                ipaddress.ip_network(t, strict=False)
+                reject_cli_option_injection(t)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            fn = ""
+            norm_allow = ""
+            try:
+                net_a = ipaddress.ip_network(t, strict=False)
+                min_pfx = 48 if net_a.version == 6 else 16
+                if net_a.is_unspecified or net_a.prefixlen < min_pfx:
+                    return {"ok": False, "error": f"Refusing overly broad allowlist CIDR {net_a} (min /{min_pfx})."}
                 fn = "allowlist-ips.txt"
+                norm_allow = str(net_a)
             except ValueError:
-                pass
+                ok_d, dom_or_err = validate_safe_domain(t)
+                if not ok_d:
+                    return {"ok": False, "error": f"Cannot allowlist non-network target '{t}': {dom_or_err}"}
+                fn = "allowlist-domains.txt"
+                norm_allow = dom_or_err
             p = os.path.join(self.conf_dir, fn)
             os.makedirs(self.conf_dir, mode=0o755, exist_ok=True)
             ts_s = time.strftime("%Y-%m-%d %H:%M:%S")
             with open(p, "a", encoding="utf-8") as af:
-                af.write(f"{t} # added={ts_s} | note={reason[:120]}\n")
-            self._append_app_log(True, "llm:override_allow", f"Allowlisted {t} ({reason})")
-            return {"ok": True, "action": v, "target": t}
+                af.write(f"{norm_allow} # added={ts_s} | note={clean_reason}\n")
+            _reload_fw_best_effort()
+            self._append_app_log(True, "llm:override_allow", f"Allowlisted {norm_allow} ({clean_reason})")
+            return {"ok": True, "action": v, "target": norm_allow}
 
-        ok_g, err_g, act_d = LlmActionSafetyGate.validate_recommendation({"verb": v, "target": t, "reason": reason})
+        ok_g, err_g, act_d = LlmActionSafetyGate.validate_recommendation({"verb": v, "target": t, "reason": clean_reason})
         if not ok_g:
             self._append_app_log(False, "llm:safety_gate", err_g)
             return {"ok": False, "error": err_g}
@@ -2245,34 +2280,54 @@ class SecurePCIPCServer:
         if v == "BLOCK_IP":
             os.makedirs(self.conf_dir, mode=0o755, exist_ok=True)
             with open(os.path.join(self.conf_dir, "blocklist-ips.txt"), "a", encoding="utf-8") as af:
-                af.write(f"{norm_t} # added={ts_s} | note={reason[:120]}\n")
+                af.write(f"{norm_t} # added={ts_s} | note={clean_reason}\n")
             nft_bin = shutil.which("nft")
             if nft_bin and os.geteuid() == 0:
                 set_n = "dyn_blk_v6" if ":" in norm_t else "dyn_blk_v4"
                 subprocess.run([nft_bin, "add", "element", "inet", "securepc", set_n, f"{{ {norm_t} }}"], capture_output=True, timeout=4)
-            self._append_app_log(True, "llm:block_ip", f"Blocked public IP {norm_t}: {reason}")
+            self._append_app_log(True, "llm:block_ip", f"Blocked public IP {norm_t}: {clean_reason}")
             return {"ok": True, "action": v, "target": norm_t}
 
         if v == "BLOCK_DOMAIN":
             os.makedirs(self.conf_dir, mode=0o755, exist_ok=True)
             with open(os.path.join(self.conf_dir, "blocklist-domains.txt"), "a", encoding="utf-8") as af:
-                af.write(f"{norm_t} # added={ts_s} | note={reason[:120]}\n")
-            self._append_app_log(True, "llm:block_domain", f"Blocked domain {norm_t}: {reason}")
+                af.write(f"{norm_t} # added={ts_s} | note={clean_reason}\n")
+            if os.geteuid() == 0 and self.conf_dir == "/etc/securepc":
+                try:
+                    import signal
+                    os.kill(os.getpid(), signal.SIGHUP)
+                except Exception:
+                    pass
+            self._append_app_log(True, "llm:block_domain", f"Blocked domain {norm_t}: {clean_reason}")
             return {"ok": True, "action": v, "target": norm_t}
 
         if v in ("KILL_PID", "KILL_PROCESS") and os.geteuid() == 0:
             import signal
+            pid_i = int(norm_t)
+            if pid_i <= 2 or pid_i == os.getpid():
+                return {"ok": False, "error": f"Protected system PID {pid_i}"}
             try:
-                os.kill(int(norm_t), signal.SIGTERM)
-                self._append_app_log(True, "llm:kill_pid", f"Sent SIGTERM to PID {norm_t}: {reason}")
+                with open(f"/proc/{pid_i}/cmdline", "rb") as pf:
+                    raw_cmd = pf.read(1024)
+                if not raw_cmd or not raw_cmd.strip(b"\x00"):
+                    return {"ok": False, "error": f"Refusing to signal kernel thread PID {pid_i}"}
+                cmd_s = raw_cmd.decode("utf-8", errors="replace").lower()
+                argv0 = os.path.basename(cmd_s.split("\x00")[0])
+                protected_pfx = ("systemd", "dbus", "polkitd", "networkmanager", "wpa_supplicant", "udevd", "sshd", "xrdp", "tailscaled", "wireguard", "nft", "rsyslogd", "lightdm", "gdm", "sddm", "xorg", "xwayland", "init", "securepc")
+                if any(argv0.startswith(p) for p in protected_pfx) or any(s in cmd_s for s in ("securepc-monitor.py", "securepc-console.py", "securepc-tray.py", "securepc-access-engine.py")):
+                    return {"ok": False, "error": f"Refusing to kill protected daemon PID {pid_i} ({argv0})"}
+                os.kill(pid_i, signal.SIGTERM)
+                self._append_app_log(True, "llm:kill_pid", f"Sent SIGTERM to PID {pid_i}: {clean_reason}")
                 return {"ok": True, "action": v, "target": norm_t}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if v == "STOP_SERVICE" and os.geteuid() == 0 and shutil.which("systemctl"):
-            cp = subprocess.run(["systemctl", "stop", norm_t], capture_output=True, text=True, timeout=12)
+            if norm_t.startswith("-") or norm_t in PROTECTED_LINUX_SERVICES or norm_t.startswith(("systemd-", "securepc", "xrdp", "dbus", "ssh")):
+                return {"ok": False, "error": f"Protected service {norm_t}"}
+            cp = subprocess.run(["systemctl", "stop", "--", norm_t], capture_output=True, text=True, timeout=12)
             ok_s = cp.returncode == 0
-            self._append_app_log(ok_s, "llm:stop_service", f"Stopped unit {norm_t} ({reason})")
+            self._append_app_log(ok_s, "llm:stop_service", f"Stopped unit {norm_t} ({clean_reason})")
             return {"ok": ok_s, "action": v, "target": norm_t, "error": (cp.stderr or "").strip()}
 
         return {"ok": True, "action": v, "target": norm_t}
@@ -2300,9 +2355,12 @@ class SecurePCIPCServer:
 
         def _bg() -> None:
             try:
-                from securepc_comms_alerts import evaluate_public_port_tripwire
+                from securepc_comms_alerts import DEFAULT_TRIPWIRE_PORTS, evaluate_public_port_tripwire
                 comms = self._get_comms_engine()
-                ev = evaluate_public_port_tripwire("OUTBOUND", dst_ip, p_num)
+                if not comms.config.get("tripwire_enabled", True):
+                    return
+                tw_ports = tuple(int(x) for x in (comms.config.get("tripwire_ports") or DEFAULT_TRIPWIRE_PORTS) if str(x).isdigit())
+                ev = evaluate_public_port_tripwire("OUTBOUND", dst_ip, p_num, tripwire_ports=tw_ports or DEFAULT_TRIPWIRE_PORTS)
                 if ev.get("block") and ev.get("triggered"):
                     ev["reason"] = f"{ev.get('reason', '')} (proto={proto}, process={proc_name or 'kernel'})"
                     comms.trigger_emergency_tripwire_alert(ev)
@@ -2322,6 +2380,48 @@ class SecurePCIPCServer:
             )
         return self._llm_engine
 
+    def _generate_discord_report_bytes(self) -> Optional[tuple[str, bytes]]:
+        try:
+            rep = self._dispatch_v3_ops("report_export", {}, caller_uid=0)
+            if rep.get("ok") and isinstance(rep.get("data"), dict):
+                dp = str(rep["data"].get("docx_path") or "")
+                if dp and os.path.isfile(dp):
+                    with open(dp, "rb") as f:
+                        return (os.path.basename(dp), f.read())
+        except Exception:
+            pass
+        return None
+
+    def _generate_discord_status_png(self, kind: str) -> Optional[bytes]:
+        try:
+            import struct
+            import zlib
+            # Generate a crisp offline PNG summary card (IHDR+IDAT+IEND, zero external dependencies)
+            from PIL import Image, ImageDraw
+            st = self._build_compact_status()
+            dbc = st.get("db_counts") or {}
+            im = Image.new("RGB", (760, 260), (11, 17, 27))
+            dr = ImageDraw.Draw(im)
+            dr.rectangle([10, 10, 750, 250], outline=(0, 224, 112), width=2)
+            lines = [
+                f"SECUREPC v{self.version} — {kind.upper()} SNAPSHOT",
+                f"Shield State : {st.get('shield_state', 'enforcing').upper()}   |   PQC Tier : {st.get('pqc_tier', 'CNSA-2.0')}",
+                f"Events Sealed: {dbc.get('total_events', 0)}   |   Public: {dbc.get('public_events', 0)}   |   LAN: {dbc.get('lan_events', 0)}",
+                f"Blocked Out  : {dbc.get('blocked_outbound', 0)}   |   Blocked In: {dbc.get('blocked_inbound', 0)}   |   Non-FVEY: {dbc.get('flagged_non_us', 0)}",
+                f"Throughput   : RX {st.get('rx_bps', 0)} B/s   |   TX {st.get('tx_bps', 0)} B/s",
+                f"Generated UTC: {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())}",
+            ]
+            y = 28
+            for ln in lines:
+                dr.text((28, y), ln, fill=(218, 225, 234))
+                y += 34
+            import io
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue()
+        except Exception:
+            return None
+
     def _get_comms_engine(self):
         if self._comms_engine is None:
             from securepc_comms_alerts import SecurePCCommsAndDiscordEngine
@@ -2339,6 +2439,8 @@ class SecurePCIPCServer:
                     if llm.get_public_settings().get("activate_llm")
                     else (False, "")
                 ),
+                screenshot_provider=self._generate_discord_status_png,
+                report_provider=self._generate_discord_report_bytes,
             )
         return self._comms_engine
 
@@ -2353,7 +2455,7 @@ class SecurePCIPCServer:
 
     def _dispatch_v3_ops(self, op: str, params: dict[str, Any], caller_uid: int) -> dict[str, Any]:
         root_only_v3_ops = {
-            "llm_settings_save", "llm_set_mode", "llm_decision_override",
+            "llm_settings_save", "llm_set_mode", "llm_sweep", "llm_decision_override",
             "gguf_cdr", "llama_install", "llama_start", "llama_stop",
             "comms_save", "comms_test_email", "comms_test_sms", "comms_test_discord",
             "telemetry_ingest", "report_export", "emergency_lockdown",
@@ -2416,7 +2518,13 @@ class SecurePCIPCServer:
         if op == "llm_workspace":
             eng = self._get_llm_engine()
             snap = eng.get_workspace_snapshot()
-            snap["llama_runtime"] = self._get_llama_mgr().status()
+            rt_st = dict(self._get_llama_mgr().status())
+            if self._showcase_mode:
+                rt_st["installed"] = True
+                rt_st["sandbox_user"] = "securepc-llm"
+                rt_st["release_tag"] = rt_st.get("release_tag") or "b13267"
+                rt_st["badge"] = f"✓ NON-ROOT SANDBOX (securepc-llm) · {rt_st['release_tag']}"
+            snap["llama_runtime"] = rt_st
             return {"ok": True, "data": snap}
 
         if op == "llm_settings_save":
@@ -2493,18 +2601,18 @@ class SecurePCIPCServer:
 
         if op == "comms_test_email":
             return self._get_comms_engine().send_encrypted_email(
-                "[SecurePC v3.0.1] Encrypted TLS Alert Channel Verification",
-                "This is an encrypted TLS verification message from SecurePC v3.0.1 (Linux).",
+                f"[SecurePC v{self.version}] Encrypted TLS Alert Channel Verification",
+                f"This is an encrypted TLS verification message from SecurePC v{self.version} (Linux).",
             )
 
         if op == "comms_test_sms":
             return self._get_comms_engine().send_sms_and_automated_voice_calls(
-                "SecurePC v3.0.1 verification: emergency SMS and automated voice call channel active."
+                f"SecurePC v{self.version} verification: emergency SMS and automated voice call channel active."
             )
 
         if op == "comms_test_discord":
             return self._get_comms_engine().send_discord_message(
-                "🛡 **SecurePC v3.0.1 Private Discord Bridge Verified** — Type `help`, `status`, `connections`, `blocks`, `dashboard`, `worldmap`, or `report`."
+                f"🛡 **SecurePC v{self.version} Private Discord Bridge Verified** — Type `help`, `status`, `connections`, `blocks`, `dashboard`, `worldmap`, or `report`."
             )
 
         if op == "telemetry_status":
@@ -2544,7 +2652,7 @@ class SecurePCIPCServer:
             llm = self._get_llm_engine()
             st = self._build_compact_status()
             rep_data = {
-                "title": "SecurePC v3.0.1 — Linux Blue-Team Forensic & CNSA 2.0 Audit Report",
+                "title": f"SecurePC v{self.version} — Linux Blue-Team Forensic & CNSA 2.0 Audit Report",
                 "executive_summary": llm.director_briefing,
                 "kpis": {
                     "SecurePC Version": f"v{self.version}",
@@ -2556,13 +2664,36 @@ class SecurePCIPCServer:
                 "top_flows": tr.get("rows", []),
                 "llm_decisions": llm.decisions[:15],
             }
-            res = write_forensic_report_bundle(out_dir, rep_data)
+            shots = []
+            shot_png = self._generate_discord_status_png("dashboard")
+            if shot_png:
+                shots.append(("SecurePC Live Posture Snapshot", shot_png))
+            try:
+                res = write_forensic_report_bundle(out_dir, rep_data, screenshots=shots)
+            except OSError:
+                # Under systemd ProtectHome=read-only, fall back to /var/lib/securepc/reports (0750 root:securepc)
+                out_dir = default_rep_dir
+                res = write_forensic_report_bundle(out_dir, rep_data, screenshots=shots)
+            try:
+                gid_spc = grp.getgrnam("securepc").gr_gid
+                os.chmod(out_dir, 0o750)
+                if os.geteuid() == 0:
+                    os.chown(out_dir, 0, gid_spc)
+                for kp in ("docx_path", "html_path"):
+                    rp = str(res.get(kp) or "")
+                    if rp and os.path.isfile(rp) and not os.path.islink(rp):
+                        os.chmod(rp, 0o640)
+                        if os.geteuid() == 0:
+                            os.chown(rp, 0, gid_spc)
+            except Exception:
+                pass
             return {"ok": True, "data": res}
 
         if op == "emergency_lockdown":
-            enable = str(params.get("enable", "")).lower() in ("1", "true", "yes", "toggle")
-            if str(params.get("enable", "")).lower() == "toggle":
-                enable = not self._emergency_lockdown
+            # Only synchronize daemon lockdown state when explicitly invoked by root securepc-admin-helper after kernel enforcement succeeds
+            if str(params.get("kernel_verified", "")) != "1" and not self._showcase_mode:
+                return {"ok": False, "error": "Emergency lockdown must be applied via kernel firewall helper (emergency-lockdown)"}
+            enable = str(params.get("enable", "")).lower() in ("1", "true", "yes")
             self._emergency_lockdown = enable
             self._append_app_log(True, "firewall:lockdown", f"Emergency traffic lockdown set to {enable}")
             return {"ok": True, "data": {"emergency_lockdown": self._emergency_lockdown}}

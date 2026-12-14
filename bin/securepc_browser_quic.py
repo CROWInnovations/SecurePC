@@ -95,6 +95,21 @@ def _firefox_roots_for_home(home_dir: str) -> list[tuple[str, str]]:
     return found
 
 
+def _read_nonsymlink_json(path: str, max_bytes: int = 524288) -> Optional[dict[str, Any]]:
+    """Read a user-owned JSON file without following symlinks (prevents root arbitrary-file reads)."""
+    if not path or os.path.islink(path) or not os.path.isfile(path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(max_bytes)
+        doc = json.loads(raw.decode("utf-8", errors="replace"))
+        return doc if isinstance(doc, dict) else None
+    except Exception:
+        return None
+
+
 def _query_sqlite_snapshot(db_file: str, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
     """Copy SQLite DB + active `-wal`/`-shm` sidecars to `0700` temp dir to read live browser WAL commits."""
     if not os.path.isfile(db_file) or os.path.islink(db_file):
@@ -149,33 +164,29 @@ def discover_browser_sessions_and_quic(max_urls_per_profile: int = 12) -> list[d
         for engine_label, root_dir in _chromium_roots_for_home(home):
             prof_dirs = [os.path.join(root_dir, "Default")] + sorted(glob.glob(os.path.join(root_dir, "Profile *")))
             for pdir in prof_dirs:
-                if not os.path.isdir(pdir):
+                if not os.path.isdir(pdir) or os.path.islink(pdir):
                     continue
                 prof_name = os.path.basename(pdir)
                 display_name = prof_name
                 accounts: list[str] = []
                 pref_p = os.path.join(pdir, "Preferences")
-                if os.path.isfile(pref_p):
-                    try:
-                        with open(pref_p, "r", encoding="utf-8", errors="replace") as f:
-                            pref = json.loads(f.read(524288))
-                        display_name = (pref.get("profile") or {}).get("name") or prof_name
-                        for acc in pref.get("account_info") or []:
+                pref = _read_nonsymlink_json(pref_p, 524288)
+                if pref is not None:
+                    display_name = (pref.get("profile") or {}).get("name") or prof_name
+                    for acc in pref.get("account_info") or []:
+                        if isinstance(acc, dict):
                             em = (acc.get("email") or "").strip()
                             if em and em not in accounts:
                                 accounts.append(em)
-                    except Exception:
-                        pass
 
                 # Parse QUIC (`UDP/443` `h3`) endpoints from Network Persistent State
                 quic_hosts: list[str] = []
                 nps_p = os.path.join(pdir, "Network Persistent State")
                 if not os.path.isfile(nps_p):
                     nps_p = os.path.join(pdir, "Network", "Network Persistent State")
-                if os.path.isfile(nps_p):
+                nps = _read_nonsymlink_json(nps_p, 524288)
+                if nps is not None:
                     try:
-                        with open(nps_p, "r", encoding="utf-8", errors="replace") as f:
-                            nps = json.loads(f.read(524288))
                         servers = ((nps.get("net") or {}).get("http_server_properties") or {}).get("servers") or []
                         if isinstance(servers, list):
                             for sv in servers[:40]:
@@ -225,22 +236,18 @@ def discover_browser_sessions_and_quic(max_urls_per_profile: int = 12) -> list[d
         # 2. Firefox profiles
         for engine_label, ff_root in _firefox_roots_for_home(home):
             for pdir in sorted(glob.glob(os.path.join(ff_root, "*.*"))):
-                if not os.path.isdir(pdir):
+                if not os.path.isdir(pdir) or os.path.islink(pdir):
                     continue
                 places_p = os.path.join(pdir, "places.sqlite")
-                if not os.path.isfile(places_p):
+                if not os.path.isfile(places_p) or os.path.islink(places_p):
                     continue
                 accounts = []
                 signed_p = os.path.join(pdir, "signedInUser.json")
-                if os.path.isfile(signed_p):
-                    try:
-                        with open(signed_p, "r", encoding="utf-8", errors="replace") as f:
-                            sd = json.loads(f.read(65536))
-                        em = ((sd.get("accountData") or {}).get("email") or "").strip()
-                        if em:
-                            accounts.append(em)
-                    except Exception:
-                        pass
+                sd = _read_nonsymlink_json(signed_p, 65536)
+                if sd is not None:
+                    em = ((sd.get("accountData") or {}).get("email") or "").strip()
+                    if em:
+                        accounts.append(em)
                 raw_rows = _query_sqlite_snapshot(
                     places_p,
                     "SELECT url, title, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?",

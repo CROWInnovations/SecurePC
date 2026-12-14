@@ -103,12 +103,12 @@ def generate_forensic_docx_bytes(
     import io
 
     ts_utc = report_data.get("generated_utc") or time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    title = report_data.get("title") or "SecurePC v3.0.1 — Defensive Blue-Team Forensic Report"
+    title = report_data.get("title") or "SecurePC v3.0.2 — Defensive Blue-Team Forensic Report"
     summary = report_data.get("executive_summary") or "Automated Linux kernel firewall, process lineage, and CNSA 2.0 Post-Quantum audit report."
 
     body_parts: list[str] = [
         _w_p(title, bold=True, size_half_pt=32, color_hex="0F172A", spacing_after=80),
-        _w_p(f"Generated: {ts_utc}  |  Platform: SecurePC v3.0.1 (Linux)  |  Crypto: CNSA 2.0 Dual-PQC", bold=False, size_half_pt=18, color_hex="475569", spacing_after=200),
+        _w_p(f"Generated: {ts_utc}  |  Platform: SecurePC v3.0.2 (Linux)  |  Crypto: CNSA 2.0 Dual-PQC", bold=False, size_half_pt=18, color_hex="475569", spacing_after=200),
         _w_p("1. Executive Forensic Briefing", bold=True, size_half_pt=24, color_hex="0F172A", spacing_after=100),
         _w_p(summary, bold=False, size_half_pt=20, color_hex="1E293B", spacing_after=180),
     ]
@@ -212,7 +212,7 @@ def generate_forensic_html_bytes(
 ) -> bytes:
     """Build a self-contained Dark-Obsidian HTML report with inline base64 PNG maps."""
     ts_utc = html.escape(str(report_data.get("generated_utc") or time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())))
-    title = html.escape(str(report_data.get("title") or "SecurePC v3.0.1 — Defensive Forensic Report"))
+    title = html.escape(str(report_data.get("title") or "SecurePC v3.0.2 — Defensive Forensic Report"))
     summary = html.escape(str(report_data.get("executive_summary") or ""))
 
     kpi_html = "".join(
@@ -271,10 +271,25 @@ def write_forensic_report_bundle(
     docx_bytes = generate_forensic_docx_bytes(report_data, screenshots=screenshots)
     html_bytes = generate_forensic_html_bytes(report_data, screenshots=screenshots)
 
-    with open(docx_p, "wb") as df:
-        df.write(docx_bytes)
-    with open(html_p, "wb") as hf:
-        hf.write(html_bytes)
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    for dst_p, payload in ((docx_p, docx_bytes), (html_p, html_bytes)):
+        if os.path.islink(dst_p):
+            raise PermissionError(f"Refusing to overwrite symlink report destination: {dst_p}")
+        tmp_p = f"{dst_p}.tmp-{os.getpid()}-{int(time.time() * 1000)}"
+        fd = os.open(tmp_p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | o_nofollow, 0o640)
+        try:
+            with os.fdopen(fd, "wb") as wf:
+                wf.write(payload)
+                wf.flush()
+                os.fsync(wf.fileno())
+            os.replace(tmp_p, dst_p)
+        except Exception:
+            if os.path.exists(tmp_p):
+                try:
+                    os.unlink(tmp_p)
+                except OSError:
+                    pass
+            raise
 
     return {
         "ok": True,

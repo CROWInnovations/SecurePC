@@ -1,6 +1,6 @@
-# SecurePC (`v3.0.1`) — General User Guide: Linux Installation, Configuration & Daily Operations
+# SecurePC (`v3.0.2`) — General User Guide: Linux Installation, Configuration & Daily Operations
 
-This guide covers installing **SecurePC `v3.0.1`** across modern Linux distributions, navigating the dark-obsidian console and GTK3 system tray, investigating processes and browser sessions across all four Forensics sub-pages, configuring optional local/cloud LLM triage, and setting up encrypted Gmail, SMS/Google Voice tripwire alerts, and a private Discord bot channel.
+This guide covers installing **SecurePC `v3.0.2`** across modern Linux distributions, navigating the dark-obsidian console and GTK3 system tray, investigating processes and browser sessions across all four Forensics sub-pages, configuring optional local/cloud LLM triage, and setting up encrypted Gmail, SMS/Google Voice tripwire alerts, and a private Discord bot channel.
 
 > [!NOTE]
 > For internal `nftables`/`NFQUEUE` packet pipelines, binary atlas schemas, non-root `llama.cpp` + `gguf-recon` sandbox enforcement, and CNSA 2.0 Post-Quantum Cryptography internals, see the **[Deep-Dive Technical & Architecture Guide](TECHNICAL_GUIDE.md)**.
@@ -22,7 +22,7 @@ This guide covers installing **SecurePC `v3.0.1`** across modern Linux distribut
 ## 1. Supported Linux Distributions & Installation
 
 ### Supported Linux Platforms
-SecurePC `v3.0.1` automatically detects your distribution, package manager, init supervisor (`systemd`, `OpenRC`, `SysVinit`), and firewall backend (`nftables` primary, `iptables`/`ipset` fallback):
+SecurePC `v3.0.2` automatically detects your distribution, package manager, init supervisor (`systemd`, `OpenRC`, `SysVinit`), and firewall backend (`nftables` primary, `iptables`/`ipset` fallback):
 * **Debian / Ubuntu / Mint Family (`apt`):** Ubuntu `20.04` / `22.04` / `24.04+`, Debian `11` / `12` / `13`, Linux Mint `21` / `22`, Pop!_OS, Kali Linux, Zorin OS, Raspberry Pi OS (`x86_64` & `aarch64`).
 * **Fedora / Enterprise Linux Family (`dnf` / `yum`):** Fedora `39–41+`, RHEL `8` / `9`, Rocky Linux `8` / `9`, AlmaLinux `8` / `9`, Oracle Linux.
 * **Arch Family (`pacman`):** Arch Linux, Manjaro, EndeavourOS.
@@ -38,7 +38,7 @@ sudo ./install.sh
 What `sudo ./install.sh` configures automatically:
 1. Installs required OS packages (`nftables`, `libsqlcipher`, `python3-cryptography`, `polkit`, `iproute2`, `logrotate`, `acl`, and GTK3 tray bindings).
 2. Creates the `securepc` operator group (so your desktop user can view telemetry read-only without running the UI as `root`) and the strictly unprivileged `securepc-llm` system account (`UID != 0`, `/usr/sbin/nologin`) for optional local `.gguf` sandboxing.
-3. Initializes your host's unique **CNSA 2.0 Post-Quantum Vault** (`/etc/securepc/keys`, `0700 root:root`) and encrypted **SQLCipher** forensic database (`/var/lib/securepc/events.db`).
+3. Initializes your host's unique **CNSA 2.0 Post-Quantum Vault** (`/var/lib/securepc/keys`, `0700 root:root`) and encrypted **SQLCipher** forensic database (`/var/lib/securepc/events.db`).
 4. Loads the atomic `table inet securepc` kernel firewall with anti-lockout exemptions for active `SSH`/`XRDP` LAN sessions, starts `securepc-monitor.service` and `securepc-access-engine.service`, and installs the desktop launcher + GTK3 system tray autostart entry.
 
 ### Optional Installer Flags
@@ -63,7 +63,7 @@ securepc doctor
 ## 2. Console Layout: Top Banner, Tactical Toolbar, Tabs & Status Footer
 
 <p align="center">
-  <img src="../assets/console-live.png" alt="SecurePC v3.0.1 Main Console Layout" width="100%">
+  <img src="../assets/console-live.png" alt="SecurePC v3.0.2 Main Console Layout" width="100%">
 </p>
 
 ### Eye-Comfort Palette
@@ -222,7 +222,7 @@ Open **Settings -> `🚨 Emergency Alerts, Discord Bot & OS Logs`** to configure
 2. Copy your **Application ID** from **General Information** (not the bot token) and invite the bot to your private server with `View Channels + Send Messages + Embed Links + Attach Files + Read Message History` (`permissions=117760`):
    `https://discord.com/oauth2/authorize?client_id=<YOUR_APPLICATION_ID>&scope=bot&permissions=117760`
 3. In Discord **User Settings -> Advanced**, enable **Developer Mode**, right-click your private SOC channel -> **Copy Channel ID**, and right-click your own username -> **Copy User ID** into **Allowed Discord User ID(s)**.
-4. Check **`Enable Discord Bridge`** and click **`Save Alerts & Discord`**. From your private channel you can type `status`, `blocked`, `wan`, `screenshot`, `report`, or chat directly with the connected Forensics LLM.
+4. Check **`Enable Discord Bridge`** and click **`Save Alerts & Discord`**. From your private channel you can type `status`, `connections`, `blocks`, `dashboard`, `worldmap`, `report`, `help`, or chat directly with the connected Forensics LLM.
 
 ---
 
@@ -248,6 +248,7 @@ SecurePC preserves and integrates two dedicated Linux kernel and privilege defen
 
 * **True `1:1` Font Scale & Zulu/Local Time:** Adjust physical UI font size (`A-` / `A+`) at exact `1:1` pixel scale and toggle **`Zulu (UTC)`** vs local timezone at the top-right of **Settings**.
 * **Multi-Map Forensic Reports (`.docx` & `.html`):** Click **`📄 Export Multi-Map Report (.docx/.html)`** in **Settings** or **LLM -> Forensic Discovery Map** to generate an executive Word `.docx` and dark-obsidian `.html` forensic report bundling your verified binary digests, network findings, and map telemetry into `/var/lib/securepc/reports/`.
+* **In-App Upgrades & Automatic Obsolete-File Cleanup:** In **About -> Check GitHub -> Install Release** (or `sudo securepc update`), SecurePC installs the new release atomically and automatically removes retired runtime scripts, obsolete web assets, retired static lists tracked in `.install-manifest.json`, and stale `__pycache__/*.pyc` caches—while preserving your `/etc/securepc` policies, CNSA 2.0 PQC keys, SQLCipher `events.db`, `.gguf` models, and logs.
 * **Troubleshooting Connection or Daemon Issues:**
   1. Open **Settings -> Display & Software Logs -> `securepc-app.log`** to read exact timestamped connection, TLS, HTTP status, IPC, or model errors.
   2. Run `securepc doctor` (or `sudo securepc heal`) from a terminal to verify and self-heal `nftables`, `/run/securepc` socket permissions, and the CNSA 2.0 SQLCipher database.

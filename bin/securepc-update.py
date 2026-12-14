@@ -50,7 +50,7 @@ def parse_semver(ver_str: str) -> tuple[int, int, int]:
 def read_local_version() -> str:
     script_dir = os.path.dirname(os.path.abspath(__file__))
     base_dir = os.path.dirname(script_dir)
-    for vf in ("/usr/local/lib/securepc/VERSION", os.path.join(base_dir, "VERSION")):
+    for vf in (os.path.join(base_dir, "VERSION"), "/usr/local/lib/securepc/VERSION"):
         if os.path.isfile(vf):
             try:
                 with open(vf, "r", encoding="utf-8") as f:
@@ -185,6 +185,240 @@ def safe_extract_tarball(tar_path: str, dest_dir: str) -> str:
     return real_dest
 
 
+PROTECTED_DATA_PREFIXES = (
+    "/etc/securepc",
+    "/var/log/securepc",
+    "/var/lib/securepc/keys",
+    "/var/lib/securepc/hardening",
+    "/var/lib/securepc/llm",
+    "/var/lib/securepc/llm-sandbox",
+    "/var/lib/securepc/comms",
+    "/var/lib/securepc/os_telemetry",
+    "/var/lib/securepc/reports",
+    "/var/lib/securepc/models",
+    "/var/lib/securepc/engine",
+    "/var/lib/securepc/ui_prefs",
+    "/var/lib/securepc/quarantine",
+    "/var/lib/securepc/backups",
+)
+
+
+def _is_protected_user_data_path(path: str) -> bool:
+    norm = os.path.normpath(os.path.abspath(path))
+    if norm.startswith("/var/lib/securepc/events.db"):
+        return True
+    for pfx in PROTECTED_DATA_PREFIXES:
+        if norm == pfx or norm.startswith(pfx + os.sep):
+            return True
+    return False
+
+
+def _remove_tree_no_follow(path: str) -> int:
+    """Remove a file, symlink, or directory tree without ever following directory symlinks."""
+    if _is_protected_user_data_path(path):
+        return 0
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    import stat as stat_mod
+    if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(path)
+            return 1
+        except OSError:
+            return 0
+    cnt = 0
+    try:
+        for entry in list(os.scandir(path)):
+            cnt += _remove_tree_no_follow(entry.path)
+        os.rmdir(path)
+        cnt += 1
+    except OSError:
+        pass
+    return cnt
+
+
+def compute_expected_release_files(src_dir: str) -> dict[str, set[str]]:
+    """Compute exact expected file basenames for install_root, bin/, web/, and shipped lists/."""
+    src_bin = os.path.join(src_dir, "bin")
+    src_web = os.path.join(src_dir, "web")
+    src_lists = os.path.join(src_dir, "lists")
+
+    bin_files: set[str] = set()
+    if os.path.isdir(src_bin):
+        for entry in os.scandir(src_bin):
+            if entry.is_file(follow_symlinks=False) and not entry.name.startswith(".") and not entry.name.endswith((".pyc", ".pyo")):
+                bin_files.add(entry.name)
+
+    web_files: set[str] = set()
+    if os.path.isdir(src_web):
+        for entry in os.scandir(src_web):
+            if entry.is_file(follow_symlinks=False) and not entry.name.startswith("."):
+                web_files.add(entry.name)
+    if os.path.isfile(os.path.join(src_dir, "securepc_banner.jpg")):
+        web_files.add("banner.jpg")
+
+    shipped_lists: set[str] = set()
+    if os.path.isdir(src_lists):
+        for entry in os.scandir(src_lists):
+            if entry.is_file(follow_symlinks=False) and entry.name.endswith((".txt", ".tsv", ".bin", ".bin.gz", ".json")):
+                shipped_lists.add(entry.name)
+
+    root_entries = {"bin", "web", "VERSION", "uninstall.sh", ".install-manifest.json"}
+    return {
+        "root": root_entries,
+        "bin": bin_files,
+        "web": web_files,
+        "shipped_lists": shipped_lists,
+    }
+
+
+def write_install_manifest(src_dir: str, install_root: str, lists_dir: str = "") -> dict:
+    """Persist 0600 root-owned release manifest so future updates prune retired files deterministically."""
+    expected = compute_expected_release_files(src_dir)
+    ver_s = "0.0.0"
+    vf = os.path.join(src_dir, "VERSION")
+    if os.path.isfile(vf):
+        try:
+            with open(vf, "r", encoding="utf-8") as f:
+                ver_s = f.readline().strip().lstrip("v") or ver_s
+        except Exception:
+            pass
+    manifest = {
+        "schema": 1,
+        "version": ver_s,
+        "install_root": os.path.normpath(os.path.abspath(install_root)),
+        "lists_dir": os.path.normpath(os.path.abspath(lists_dir)) if lists_dir else "",
+        "bin_files": sorted(expected["bin"]),
+        "web_files": sorted(expected["web"]),
+        "shipped_lists": sorted(expected["shipped_lists"]),
+    }
+    os.makedirs(install_root, mode=0o755, exist_ok=True)
+    m_path = os.path.join(install_root, ".install-manifest.json")
+    tmp_p = m_path + f".tmp-{os.getpid()}"
+    fd = os.open(tmp_p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as wf:
+        json.dump(manifest, wf, indent=2, sort_keys=True)
+    os.replace(tmp_p, m_path)
+    return manifest
+
+
+def cleanup_obsolete_installed_files(
+    src_dir: str,
+    install_root: str = "/usr/local/lib/securepc",
+    lists_dir: str = "/var/lib/securepc/lists",
+) -> dict:
+    """
+    Prune obsolete runtime files, retired shipped list files, and stale `__pycache__/*.pyc`
+    bytecode left over from earlier SecurePC versions without ever touching `/etc/securepc`,
+    PQC keys, SQLCipher databases, models, or `/var/log/securepc`.
+    """
+    import time
+
+    real_root = os.path.normpath(os.path.abspath(install_root))
+    real_lists = os.path.normpath(os.path.abspath(lists_dir)) if lists_dir else ""
+    expected = compute_expected_release_files(src_dir)
+
+    # Sanity check: never prune if source release or newly installed sentinels are missing/empty
+    sentinels = (
+        os.path.join(real_root, "bin", "securepc"),
+        os.path.join(real_root, "bin", "securepc-monitor.py"),
+        os.path.join(real_root, "bin", "securepc-console.py"),
+        os.path.join(real_root, "bin", "securepc-admin-helper"),
+        os.path.join(real_root, "web", "index.html"),
+        os.path.join(real_root, "web", "app.js"),
+    )
+    if not expected["bin"] or not expected["web"]:
+        return {"ok": False, "removed_paths": [], "removed_pycache": 0, "error": "Source release tree incomplete"}
+    for sp in sentinels:
+        if not os.path.isfile(sp) or os.path.getsize(sp) == 0:
+            return {"ok": False, "removed_paths": [], "removed_pycache": 0, "error": f"Sentinel missing: {sp}"}
+
+    removed_paths: list[str] = []
+    removed_pycache = 0
+
+    # 0. Check prior .install-manifest.json for retired shipped_lists in /var/lib/securepc/lists
+    prev_manifest_path = os.path.join(real_root, ".install-manifest.json")
+    if os.path.isfile(prev_manifest_path) and not os.path.islink(prev_manifest_path):
+        try:
+            with open(prev_manifest_path, "r", encoding="utf-8") as mf:
+                prev_m = json.load(mf)
+            if isinstance(prev_m, dict) and real_lists and os.path.isdir(real_lists):
+                old_lists = set(prev_m.get("shipped_lists") or [])
+                retired_lists = old_lists - expected["shipped_lists"]
+                for rl in sorted(retired_lists):
+                    if "/" in rl or "\\" in rl or rl in (".", ".."):
+                        continue
+                    cand_l = os.path.join(real_lists, rl)
+                    if os.path.lexists(cand_l) and not _is_protected_user_data_path(cand_l):
+                        if _remove_tree_no_follow(cand_l) > 0:
+                            removed_paths.append(cand_l)
+        except Exception:
+            pass
+
+    # 1. Prune top-level /usr/local/lib/securepc entries not in expected["root"]
+    if os.path.isdir(real_root) and not os.path.islink(real_root):
+        for entry in list(os.scandir(real_root)):
+            if entry.name in expected["root"]:
+                continue
+            if entry.name == "__pycache__" or entry.name.endswith((".pyc", ".pyo")):
+                removed_pycache += _remove_tree_no_follow(entry.path)
+            else:
+                if _remove_tree_no_follow(entry.path) > 0:
+                    removed_paths.append(entry.path)
+
+    # 2. Prune /usr/local/lib/securepc/bin (including stale __pycache__/*.pyc and retired modules)
+    dest_bin = os.path.join(real_root, "bin")
+    if os.path.isdir(dest_bin) and not os.path.islink(dest_bin):
+        for entry in list(os.scandir(dest_bin)):
+            if entry.name == "__pycache__" or entry.name.endswith((".pyc", ".pyo")):
+                removed_pycache += _remove_tree_no_follow(entry.path)
+                continue
+            if entry.name not in expected["bin"]:
+                if _remove_tree_no_follow(entry.path) > 0:
+                    removed_paths.append(entry.path)
+
+    # 3. Prune /usr/local/lib/securepc/web (any retired .js/.css/.html/.png/subdir)
+    dest_web = os.path.join(real_root, "web")
+    if os.path.isdir(dest_web) and not os.path.islink(dest_web):
+        for entry in list(os.scandir(dest_web)):
+            if entry.name == "__pycache__" or entry.name.endswith((".pyc", ".pyo")):
+                removed_pycache += _remove_tree_no_follow(entry.path)
+                continue
+            if entry.name not in expected["web"]:
+                if _remove_tree_no_follow(entry.path) > 0:
+                    removed_paths.append(entry.path)
+
+    # 4. Clean up orphaned /tmp/securepc-update-* staging dirs older than 2 hours (never touching active src_dir)
+    active_tmp_abs = os.path.normpath(os.path.abspath(src_dir))
+    if os.path.isdir("/tmp"):
+        now_t = time.time()
+        try:
+            for entry in list(os.scandir("/tmp")):
+                if not entry.name.startswith("securepc-update-"):
+                    continue
+                ep = os.path.normpath(os.path.abspath(entry.path))
+                if active_tmp_abs == ep or active_tmp_abs.startswith(ep + os.sep):
+                    continue
+                try:
+                    st_t = entry.stat(follow_symlinks=False)
+                    if st_t.st_uid == os.geteuid() and (now_t - st_t.st_mtime) > 7200:
+                        _remove_tree_no_follow(ep)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    write_install_manifest(src_dir, real_root, real_lists)
+    return {
+        "ok": True,
+        "removed_paths": removed_paths,
+        "removed_count": len(removed_paths),
+        "removed_pycache": removed_pycache,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="securepc update",
@@ -205,7 +439,27 @@ def main() -> int:
         action="store_true",
         help="Emit machine-readable JSON status when used with --check",
     )
+    parser.add_argument("--cleanup-installed", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--write-manifest", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--src-dir", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--install-root", default="/usr/local/lib/securepc", help=argparse.SUPPRESS)
+    parser.add_argument("--lists-dir", default="/var/lib/securepc/lists", help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.write_manifest:
+        src_d = args.src_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        write_install_manifest(src_d, args.install_root, args.lists_dir)
+        return 0
+
+    if args.cleanup_installed:
+        src_d = args.src_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rep = cleanup_obsolete_installed_files(src_d, args.install_root, args.lists_dir)
+        if rep.get("removed_count", 0) > 0 or rep.get("removed_pycache", 0) > 0:
+            print(
+                f"    Cleaned up {rep.get('removed_count', 0)} obsolete file(s) and "
+                f"{rep.get('removed_pycache', 0)} stale bytecode cache entry(ies)."
+            )
+        return 0 if rep.get("ok") else 1
 
     try:
         info = check_for_updates()
@@ -279,7 +533,13 @@ def main() -> int:
             print(f"[!] Installer exited with status {rc}.", file=sys.stderr)
             return rc
 
-        print(f"\n[+] SecurePC successfully updated to v{dl_ver} (existing /etc/securepc policies & logs preserved).")
+        clean_rep = cleanup_obsolete_installed_files(src_dir, "/usr/local/lib/securepc", "/var/lib/securepc/lists")
+        extra_clean = (
+            f"; removed {clean_rep['removed_count']} retired file(s)"
+            if clean_rep.get("removed_count", 0) > 0
+            else ""
+        )
+        print(f"\n[+] SecurePC successfully updated to v{dl_ver} (existing /etc/securepc policies & logs preserved{extra_clean}).")
         return 0
     except Exception as exc:
         print(f"[!] Update failed: {exc}", file=sys.stderr)

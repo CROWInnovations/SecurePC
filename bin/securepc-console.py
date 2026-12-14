@@ -19,6 +19,7 @@ import http.server
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -66,6 +67,7 @@ ALLOWED_ADMIN_ACTIONS = {  # SECUREPC_WHITELIST_COLS_PATCH_V3
     "harden-baseline",
     "emergency-lockdown",
     "stop-service",
+    "ipc-op",
 }
 
 
@@ -95,7 +97,7 @@ def ipc_call(op: str, params: dict[str, Any] | None = None, timeout: float = 10.
             pass
 
 
-def run_admin_action(action: str, args: list[str]) -> dict[str, Any]:
+def run_admin_action(action: str, args: list[str], stdin_payload: str | None = None) -> dict[str, Any]:
     if action not in ALLOWED_ADMIN_ACTIONS:
         return {"ok": False, "error": f"Disallowed action: {action}"}
     if not os.path.isfile(ADMIN_HELPER):
@@ -107,9 +109,14 @@ def run_admin_action(action: str, args: list[str]) -> dict[str, Any]:
             cmd = ["pkexec"] + cmd
         else:
             return {"ok": False, "error": "Polkit (pkexec) not available; run via sudo securepc CLI."}
-    timeout_s = 180 if action in ("update", "update-force") else 60
+    if action in ("update", "update-force") or (action == "ipc-op" and args and args[0] == "llama_install"):
+        timeout_s = 210
+    elif action == "harden-heal":
+        timeout_s = 140
+    else:
+        timeout_s = 60
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        res = subprocess.run(cmd, input=stdin_payload, capture_output=True, text=True, timeout=timeout_s)
         if res.returncode == 0:
             out = res.stdout.strip()
             try:
@@ -332,10 +339,13 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path in ("/", "/index.html"):
-            if set_ck and ("boot" in qp):
-                # Consume single-use bootstrap nonce and redirect cleanly to '/' with HttpOnly cookies
+            if set_ck and ("boot" in qp or "token" in qp):
+                # Consume bootstrap nonce / URL token and redirect cleanly without credentials in URL
+                safe_qp = {k: v for k, v in qp.items() if k not in ("boot", "token")}
+                clean_qs = urllib.parse.urlencode(safe_qp, doseq=True)
+                redir_loc = f"/?{clean_qs}" if clean_qs else "/"
                 self.send_response(302)
-                self.send_header("Location", "/")
+                self.send_header("Location", redir_loc)
                 self.send_header("Content-Length", "0")
                 self.send_header("Cache-Control", "no-store")
                 self._emit_session_cookies()
@@ -410,6 +420,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         if path in ("/api/v1/twin", "/api/v1/access"):  # SECUREPC_ACCESS_ANALYTICS_PATCH_V7
             params = {k: v[0] for k, v in qp.items() if k != "token" and v}
+            if str(params.get("ui_prefs_op", "")).strip().lower() == "set":
+                self._send_json(405, {"ok": False, "error": "Mutating ui_prefs_op=set requires POST /api/v1/ipc_op with X-SecurePC-CSRF"})
+                return
             if path == "/api/v1/access" and "access_op" not in params:
                 params["access_op"] = "query"
             self._send_json(200, ipc_call("system_twin", params, timeout=20.0))
@@ -427,9 +440,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/api/v1/update_check":
             updater = (
-                "/usr/local/lib/securepc/bin/securepc-update.py"
-                if os.path.isfile("/usr/local/lib/securepc/bin/securepc-update.py")
-                else os.path.join(SCRIPT_DIR, "securepc-update.py")
+                os.path.join(SCRIPT_DIR, "securepc-update.py")
+                if os.path.isfile(os.path.join(SCRIPT_DIR, "securepc-update.py"))
+                else "/usr/local/lib/securepc/bin/securepc-update.py"
             )
             try:
                 res = subprocess.run(
@@ -573,16 +586,44 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             params = body.get("params") if isinstance(body.get("params"), dict) else {}
             t_out = 190.0 if op_name == "llama_install" else 45.0
             root_gated_ops = {
-                "llm_settings_save", "llm_set_mode", "llm_decision_override",
+                "llm_settings_save", "llm_set_mode", "llm_sweep", "llm_decision_override",
                 "gguf_cdr", "llama_install", "llama_start", "llama_stop",
                 "comms_save", "comms_test_email", "comms_test_sms", "comms_test_discord",
                 "telemetry_ingest", "report_export", "emergency_lockdown",
             }
             is_showcase = getattr(self.server, "showcase_mode", False)
             if op_name in root_gated_ops and os.geteuid() != 0 and not is_showcase:
-                res = run_admin_action("ipc-op", [op_name, json.dumps(params)])
+                # Pass JSON parameters via stdin so secrets never appear in /proc/<pid>/cmdline
+                res = run_admin_action("ipc-op", [op_name, "--stdin"], stdin_payload=json.dumps(params))
             else:
                 res = ipc_call(op_name, params, timeout=t_out)
+
+            # Copy exported report bundle into desktop user's ~/Documents/SecurePC-Reports as non-root user
+            if op_name == "report_export" and res.get("ok") and not is_showcase:
+                rep_d = res.get("data") if isinstance(res.get("data"), dict) else res
+                user_rep_dir = os.path.realpath(
+                    os.path.abspath(
+                        os.path.expanduser(
+                            str(params.get("out_dir") or os.path.join("~", "Documents", "SecurePC-Reports"))
+                        )
+                    )
+                )
+                forbidden_trees = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev", "/run", "/var")
+                if not any(user_rep_dir == ft or user_rep_dir.startswith(ft + "/") for ft in forbidden_trees) and "/." not in user_rep_dir:
+                    try:
+                        os.makedirs(user_rep_dir, mode=0o700, exist_ok=True)
+                        for k_path in ("docx_path", "html_path"):
+                            src_rp = str(rep_d.get(k_path) or "")
+                            if src_rp and os.path.isfile(src_rp) and not os.path.islink(src_rp) and os.access(src_rp, os.R_OK):
+                                dst_rp = os.path.join(user_rep_dir, os.path.basename(src_rp))
+                                if os.path.abspath(dst_rp) != os.path.abspath(src_rp) and not (os.path.lexists(dst_rp) and os.path.islink(dst_rp)):
+                                    fd_r = os.open(dst_rp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                                    with open(src_rp, "rb") as srf, os.fdopen(fd_r, "wb") as dwf:
+                                        shutil.copyfileobj(srf, dwf)
+                                    rep_d[k_path] = dst_rp
+                        rep_d["out_dir"] = user_rep_dir
+                    except Exception:
+                        pass
             self._send_json(200 if res.get("ok") else 400, res)
             return
 
@@ -669,9 +710,17 @@ def main() -> int:
             wf.write("198.51.100.10/32 # added=2026-12-14 08:00:00 | port=443 | note=SOC Bastion API\n")
         with open(os.path.join(sc_conf, "ignore-rules.json"), "w", encoding="utf-8") as wf:
             json.dump([{"id": "ign-demo01", "scope": "PROC_TARGET", "process": "systemd-timesyncd", "target": "ntp.ubuntu.com", "target_kind": "DOMAIN", "port": "123", "added": "2026-12-14 08:00:00", "note": "Routine NTP clock sync"}], wf)
+        sc_ver = "3.0.2"
+        vf_p = os.path.join(BASE_DIR, "VERSION")
+        if os.path.isfile(vf_p):
+            try:
+                with open(vf_p, "r", encoding="utf-8") as _vf:
+                    sc_ver = _vf.readline().strip() or sc_ver
+            except Exception:
+                pass
         with open(os.path.join(sc_logs, "securepc-app.log"), "w", encoding="utf-8") as wf:
             wf.write(
-                "[2026-12-14 08:00:01 UTC] [INFO] [monitor] SecurePC v3.0.1 CNSA 2.0 daemon initialized (nftables + NFQUEUE)\n"
+                f"[2026-12-14 08:00:01 UTC] [INFO] [monitor] SecurePC v{sc_ver} CNSA 2.0 daemon initialized (nftables + NFQUEUE)\n"
                 "[2026-12-14 08:00:02 UTC] [INFO] [pqc:vault] Sealed SQLCipher DEK & OS Telemetry DEK with Hybrid ML-KEM-1024 + X448 (mlock active)\n"
                 "[2026-12-14 08:00:04 UTC] [INFO] [llama:sandbox] Verified non-root llama.cpp sandbox account (nobody UID 65534, PR_SET_NO_NEW_PRIVS=1)\n"
                 "[2026-12-14 08:00:08 UTC] [INFO] [discord:connect] Connected Private Discord Bot 'SecurePC-Sentinel' on locked channel\n"
@@ -694,7 +743,7 @@ def main() -> int:
             conf_dir=sc_conf,
             unread_log_path=os.path.join(sc_logs, "unread-alerts.log"),
             unread_non_us_path=os.path.join(sc_logs, "unread-non-us.log"),
-            version="3.0.1",
+            version=sc_ver,
             state_root_dir=os.path.join(sc_dir, "state"),
             showcase_mode=True,
         )

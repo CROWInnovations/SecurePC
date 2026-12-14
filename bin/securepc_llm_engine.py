@@ -24,8 +24,11 @@ Architecture (1:1 Parity with WinSecurePC v2.0.5):
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import os
+import socket
 import ssl
 import threading
 import time
@@ -75,10 +78,42 @@ CLOUD_PROVIDER_ENDPOINTS: dict[str, str] = {
 
 PROTECTED_LINUX_SERVICES = {
     "systemd", "systemd-journald.service", "systemd-logind.service", "systemd-udevd.service",
-    "dbus.service", "polkit.service", "NetworkManager.service", "networking.service",
-    "ssh.service", "sshd.service", "gdm.service", "lightdm.service", "sddm.service",
-    "securepc.service", "securepc-monitor.service",
+    "systemd-networkd.service", "systemd-resolved.service",
+    "dbus.service", "dbus-broker.service", "polkit.service",
+    "NetworkManager.service", "networking.service",
+    "ssh.service", "sshd.service", "xrdp.service", "xrdp-sesman.service",
+    "tailscaled.service", "nftables.service", "ufw.service", "firewalld.service",
+    "rsyslog.service", "docker.service", "containerd.service",
+    "gdm.service", "lightdm.service", "sddm.service",
+    "securepc.service", "securepc-monitor.service", "securepc-access-engine.service", "securepc-firewall.service",
 }
+
+_PROTECTED_PROC_PREFIXES = (
+    "systemd", "dbus", "polkitd", "networkmanager", "wpa_supplicant", "udevd",
+    "sshd", "xrdp", "tailscaled", "wireguard", "nft", "rsyslogd",
+    "lightdm", "gdm", "sddm", "xorg", "xwayland", "init", "securepc",
+)
+
+
+def _is_protected_live_pid(pid: int) -> bool:
+    if pid <= 2 or pid == os.getpid():
+        return True
+    if not os.path.isdir(f"/proc/{pid}"):
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read(1024)
+        if not raw or not raw.strip(b"\x00"):
+            return True  # Never signal kernel threads
+        cmd = raw.decode("utf-8", errors="replace").lower()
+        argv0 = os.path.basename(cmd.split("\x00")[0])
+        if any(argv0.startswith(p) for p in _PROTECTED_PROC_PREFIXES):
+            return True
+        if any(s in cmd for s in ("securepc-monitor.py", "securepc-console.py", "securepc-tray.py", "securepc-access-engine.py")):
+            return True
+    except Exception:
+        return True
+    return False
 
 
 class LlmActionSafetyGate:
@@ -103,14 +138,16 @@ class LlmActionSafetyGate:
             return True, "", {"verb": actual_verb, "target": canon, "reason": reason}
 
         if verb == "STOP_SERVICE":
+            if not target or target.startswith("-"):
+                return False, "Safety Gate rejected leading-dash or empty service unit.", {}
             unit = target if target.endswith(".service") else f"{target}.service"
-            if unit in PROTECTED_LINUX_SERVICES or unit.startswith(("systemd-", "securepc")):
+            if unit in PROTECTED_LINUX_SERVICES or unit.startswith(("systemd-", "securepc", "xrdp", "dbus", "ssh", "wg-quick@")):
                 return False, f"Safety Gate protected critical OS daemon '{unit}'.", {}
             return True, "", {"verb": "STOP_SERVICE", "target": unit, "reason": reason}
 
         if verb == "KILL_PID":
-            if not target.isdigit() or int(target) <= 2 or int(target) == os.getpid():
-                return False, f"Safety Gate protected system PID '{target}'.", {}
+            if not target.isdigit() or _is_protected_live_pid(int(target)):
+                return False, f"Safety Gate protected system/daemon PID '{target}'.", {}
             return True, "", {"verb": "KILL_PID", "target": str(int(target)), "reason": reason}
 
         if verb == "VT_HASH_CHECK":
@@ -176,6 +213,7 @@ class SecurePCLlmDefenseEngine:
             "auto_interval_minutes": 5,
             "auto_contain_high_confidence": True,
             "auto_vt_check": False,
+            "saved_mode": "STOPPED",
         }
         if os.path.isfile(self.config_path):
             try:
@@ -321,6 +359,7 @@ class SecurePCLlmDefenseEngine:
                     "max_tokens": 900,
                 }
         else:
+            from securepc_input_guard import normalize_ip_literal
             raw_base = (cfg["local_url"] or "http://127.0.0.1:11434").strip().rstrip("/")
             if "://" in raw_base and not raw_base.lower().startswith(("http://", "https://")):
                 msg = f"Disallowed URL scheme in Local LLM URL '{raw_base}' (only http:// or https:// allowed)."
@@ -330,16 +369,68 @@ class SecurePCLlmDefenseEngine:
                 raw_base = "http://" + raw_base
             parsed = urllib.parse.urlparse(raw_base)
             host_low = (parsed.hostname or "").strip().lower()
-            if not host_low or parsed.scheme not in ("http", "https"):
+            try:
+                eff_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            except ValueError:
+                eff_port = 0
+            if not host_low or parsed.scheme not in ("http", "https") or not (1 <= eff_port <= 65535):
                 msg = f"Invalid Local LLM URL '{raw_base}' (expected http://host:port)."
                 self._log(False, "llm:connect", msg)
                 return False, msg
-            if host_low in ("169.254.169.254", "169.254.170.2", "metadata.google.internal", "fd00:ec2::254") or host_low.startswith("169.254."):
+            # Block cloud metadata hostnames & alternate hex/decimal/octal/IPv4-mapped IPv6 encodings
+            if host_low in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "metadata.google.internal", "fd00:ec2::254") or host_low.startswith("169.254."):
                 msg = f"Blocked link-local / cloud metadata endpoint '{host_low}' in Local LLM URL."
                 self._log(False, "llm:connect", msg)
                 return False, msg
-            url = raw_base if ("/v1/" in raw_base or "/api/" in raw_base) else f"{raw_base}/v1/chat/completions"
-            headers = {"Content-Type": "application/json"}
+            norm_lit = normalize_ip_literal(host_low)
+            cand_ips = [norm_lit] if norm_lit is not None else []
+            if not cand_ips:
+                try:
+                    for _fam, _, _, _, saddr in socket.getaddrinfo(host_low, eff_port, type=socket.SOCK_STREAM):
+                        ip_r = normalize_ip_literal(saddr[0])
+                        if ip_r is not None and ip_r not in cand_ips:
+                            cand_ips.append(ip_r)
+                except Exception as dns_exc:
+                    msg = f"Unable to resolve Local LLM host '{host_low}': {dns_exc}"
+                    self._log(False, "llm:connect", msg)
+                    return False, msg
+            if not cand_ips:
+                msg = f"Local LLM host '{host_low}' resolved to zero addresses."
+                self._log(False, "llm:connect", msg)
+                return False, msg
+            for ip_chk in cand_ips:
+                ip_str = str(ip_chk)
+                if (
+                    ip_chk.is_link_local
+                    or ip_str.startswith("169.254.")
+                    or ip_str in ("100.100.100.200", "fd00:ec2::254")
+                    or ip_chk.is_multicast
+                    or ip_chk.is_unspecified
+                ):
+                    msg = f"Blocked link-local / cloud metadata / unsafe address '{ip_str}' in Local LLM URL."
+                    self._log(False, "llm:connect", msg)
+                    return False, msg
+                if not (ip_chk.is_loopback or is_private_or_lan_ip(ip_str)):
+                    msg = f"Local LLM URL must target loopback or private LAN/VPN (got public IP '{ip_str}'; use Cloud LLM API for external providers)."
+                    self._log(False, "llm:connect", msg)
+                    return False, msg
+            # Prevent SSRF against SecurePC's own console or sensitive system/daemon ports
+            forbidden_local_ports = {21, 22, 23, 25, 53, 111, 139, 445, 631, 2375, 2376, 3306, 3389, 5432, 6379, 18443}
+            if eff_port in forbidden_local_ports:
+                msg = f"Blocked disallowed service port {eff_port} in Local LLM URL."
+                self._log(False, "llm:connect", msg)
+                return False, msg
+            pinned_ip = str(cand_ips[0])
+            ip_host_fmt = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+            path_q = parsed.path.rstrip("/") if parsed.path else ""
+            if path_q not in ("/v1/chat/completions", "/api/chat"):
+                path_q = f"{path_q}/v1/chat/completions"
+            if parsed.scheme == "http":
+                url = f"http://{ip_host_fmt}:{eff_port}{path_q}"
+                headers = {"Content-Type": "application/json", "Host": f"{host_low}:{eff_port}"}
+            else:
+                url = f"https://{host_low}:{eff_port}{path_q}"
+                headers = {"Content-Type": "application/json"}
             body = {
                 "model": cfg["local_model"] or "llama3.2:3b",
                 "messages": [
@@ -558,9 +649,12 @@ class SecurePCLlmDefenseEngine:
                     and clean_act["verb"] in ("BLOCK_IP", "BLOCK_DOMAIN")
                     and self._exec_cb is not None
                 ):
-                    ex_res = self._exec_cb(clean_act["verb"], clean_act["target"], clean_act["reason"])
-                    if ex_res.get("ok"):
-                        enforced_state = "BLOCKED"
+                    try:
+                        ex_res = self._exec_cb(clean_act["verb"], clean_act["target"], clean_act["reason"])
+                        if ex_res.get("ok"):
+                            enforced_state = "BLOCKED"
+                    except Exception as ex_err:
+                        self._log(False, "llm:auto_contain", str(ex_err))
                 self.decisions.insert(0, {
                     "id": dec_id,
                     "ts_iso": ts_iso,
@@ -654,12 +748,14 @@ class SecurePCLlmDefenseEngine:
                     elif act == "UNIGNORE":
                         d["ignored"] = False
                     elif act in ("ALLOW", "BLOCK"):
-                        d["status"] = "ALLOWED" if act == "ALLOW" else "BLOCKED"
                         if self._exec_cb is not None:
                             verb = "ALLOW_TARGET" if act == "ALLOW" else (
                                 "BLOCK_DOMAIN" if d.get("verb") == "BLOCK_DOMAIN" else "BLOCK_IP"
                             )
-                            self._exec_cb(verb, d.get("target", ""), f"Operator override ({act}) on {decision_id}")
+                            ex_r = self._exec_cb(verb, d.get("target", ""), f"Operator override ({act}) on {decision_id}")
+                            if not ex_r.get("ok"):
+                                return {"ok": False, "error": ex_r.get("error") or f"Failed to apply {act} override"}
+                        d["status"] = "ALLOWED" if act == "ALLOW" else "BLOCKED"
                     self._save_ledger_unlocked()
                     return {"ok": True, "decision": dict(d)}
         return {"ok": False, "error": f"Decision '{decision_id}' not found."}
@@ -670,6 +766,15 @@ class SecurePCLlmDefenseEngine:
             return {"ok": False, "error": f"Invalid LLM mode '{m}'"}
         with self._lock:
             self.mode = m
+            self.config["saved_mode"] = "AUTO" if m == "AUTO" else "STOPPED"
+            try:
+                tmp_c = self.config_path + ".tmp"
+                with open(tmp_c, "w", encoding="utf-8") as cf:
+                    json.dump(self.config, cf, indent=2)
+                os.chmod(tmp_c, 0o600)
+                os.replace(tmp_c, self.config_path)
+            except Exception:
+                pass
             if m == "STOPPED":
                 self._stop_evt.set()
             elif m == "AUTO":

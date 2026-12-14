@@ -158,6 +158,18 @@ install_missing_linux_pkgs() { # SECUREPC_FULL_AUDIT_PATCH_V13: Ubuntu/Debian, R
             DEBIAN_FRONTEND=noninteractive apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
         fi
+        # Optional GUI tray & PNG icon dependencies (single non-blocking batch; never stalls headless servers or upgrades)
+        if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ -d /usr/share/xsessions ]; then
+            local gui_pkgs=()
+            for _gp in python3-pil python3-gi gir1.2-ayatanaappindicator3-0.1 libnotify-bin; do
+                if ! dpkg -s "${_gp}" >/dev/null 2>&1 && apt-cache show "${_gp}" >/dev/null 2>&1; then
+                    gui_pkgs+=("${_gp}")
+                fi
+            done
+            if [ "${#gui_pkgs[@]}" -gt 0 ]; then
+                DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=5 install -y "${gui_pkgs[@]}" >/dev/null 2>&1 || true
+            fi
+        fi
     elif command -v dnf >/dev/null 2>&1; then
         local pkgs=()
         command -v openssl >/dev/null 2>&1   || pkgs+=("openssl")
@@ -222,6 +234,7 @@ install_missing_linux_pkgs() { # SECUREPC_FULL_AUDIT_PATCH_V13: Ubuntu/Debian, R
         command -v ss >/dev/null 2>&1        || pkgs+=("iproute2-ss")
         command -v logrotate >/dev/null 2>&1 || pkgs+=("logrotate")
         command -v setfacl >/dev/null 2>&1   || pkgs+=("acl")
+        command -v pkexec >/dev/null 2>&1    || pkgs+=("polkit")
         command -v nft >/dev/null 2>&1       || pkgs+=("nftables")
         ls /usr/lib/libsqlcipher.so* >/dev/null 2>&1 || pkgs+=("sqlcipher-libs")
         if [ "${#pkgs[@]}" -gt 0 ]; then
@@ -242,56 +255,70 @@ install -d -o root -g root -m 0700 "${DEST_KEYS_DIR}" "${VAR_LIB_DIR}/hardening"
 install -d -o root -g root -m 0755 "${VAR_LIB_DIR}/engine" "${VAR_LIB_DIR}/engine/llama" "${VAR_LIB_DIR}/models"
 
 # Install runtime executables & libraries owned strictly by root:root (eliminates /home LPE risk)
-for f in \
-    securepc-banner.sh \
-    securepc-lib.sh \
-    securepc \
-    enable-securepc-firewall.sh \
-    disable-securepc-firewall.sh \
-    securepc-login-notify.sh \
-    securepc-gui-notify.sh \
-    build-firewall-ruleset.py \
-    build-ip-lists.py \
-    securepc-browser-policy.py \
-    securepc_geo_cert.py \
-    securepc_pqc_crypto.py \
-    securepc_platform.py \
-    securepc_hardening.py \
-    securepc_remediate.py \
-    securepc_cli_ui.py \
-    securepc_db.py \
-    securepc_forensics.py \
-    securepc_privesc_scanner.py \
-    securepc_ipc.py \
-    securepc_x11_icon.py \
-    securepc-console.py \
-    securepc-tray.py \
-    securepc-admin-helper \
-    securepc-lookup.py \
-    securepc-update.py \
-    securepc-access-engine.py \
-    securepc-monitor.py \
-    securepc_input_guard.py \
-    securepc_world_atlas.py \
-    securepc_supply_chain.py \
-    securepc_transfers.py \
-    securepc_heatmaps.py \
-    securepc_browser_quic.py \
-    securepc_binary_trust.py \
-    securepc_gguf_recon.py \
-    securepc_llama_sandbox.py \
-    securepc_llm_engine.py \
-    securepc_telemetry_db.py \
-    securepc_comms_alerts.py \
-    securepc_report_gen.py \
-    securepc_showcase.py; do
+MANAGED_BIN_FILES=(
+    securepc-banner.sh
+    securepc-lib.sh
+    securepc
+    enable-securepc-firewall.sh
+    disable-securepc-firewall.sh
+    securepc-login-notify.sh
+    securepc-gui-notify.sh
+    build-firewall-ruleset.py
+    build-ip-lists.py
+    securepc-browser-policy.py
+    securepc_geo_cert.py
+    securepc_pqc_crypto.py
+    securepc_platform.py
+    securepc_hardening.py
+    securepc_remediate.py
+    securepc_cli_ui.py
+    securepc_db.py
+    securepc_forensics.py
+    securepc_privesc_scanner.py
+    securepc_ipc.py
+    securepc_x11_icon.py
+    securepc-console.py
+    securepc-tray.py
+    securepc-admin-helper
+    securepc-lookup.py
+    securepc-update.py
+    securepc-access-engine.py
+    securepc-monitor.py
+    securepc_input_guard.py
+    securepc_world_atlas.py
+    securepc_supply_chain.py
+    securepc_transfers.py
+    securepc_heatmaps.py
+    securepc_browser_quic.py
+    securepc_binary_trust.py
+    securepc_gguf_recon.py
+    securepc_llama_sandbox.py
+    securepc_llm_engine.py
+    securepc_telemetry_db.py
+    securepc_comms_alerts.py
+    securepc_report_gen.py
+    securepc_showcase.py
+)
+for f in "${MANAGED_BIN_FILES[@]}"; do
     install -o root -g root -m 0755 "${SRC_BIN_DIR}/${f}" "${DEST_BIN_DIR}/${f}"
 done
+MANAGED_WEB_FILES=(
+    index.html
+    styles.css
+    app.js
+    shield-icon.png
+    shield-icon-64.png
+    favicon.ico
+    manifest.webmanifest
+)
 if [ -d "${SRC_WEB_DIR}" ]; then
-    for wf in index.html styles.css app.js shield-icon.png shield-icon-64.png favicon.ico manifest.webmanifest; do
+    for wf in "${MANAGED_WEB_FILES[@]}"; do
         [ -f "${SRC_WEB_DIR}/${wf}" ] && install -o root -g root -m 0644 "${SRC_WEB_DIR}/${wf}" "${DEST_WEB_DIR}/${wf}"
     done
-    [ -f "${SCRIPT_DIR}/securepc_banner.jpg" ] && install -o root -g root -m 0644 "${SCRIPT_DIR}/securepc_banner.jpg" "${DEST_WEB_DIR}/banner.jpg"
+    if [ -f "${SCRIPT_DIR}/securepc_banner.jpg" ]; then
+        install -o root -g root -m 0644 "${SCRIPT_DIR}/securepc_banner.jpg" "${DEST_WEB_DIR}/banner.jpg"
+        MANAGED_WEB_FILES+=("banner.jpg")
+    fi
     if [ -f "${SRC_WEB_DIR}/shield-icon.png" ]; then
         if [ -d /usr/share/pixmaps ]; then
             install -o root -g root -m 0644 "${SRC_WEB_DIR}/shield-icon.png" /usr/share/pixmaps/securepc.png
@@ -337,7 +364,15 @@ install -o root -g root -m 0755 "${SCRIPT_DIR}/uninstall.sh" "${INSTALL_ROOT}/un
 if [ -f "${SCRIPT_DIR}/VERSION" ]; then
     install -o root -g root -m 0644 "${SCRIPT_DIR}/VERSION" "${INSTALL_ROOT}/VERSION"
 fi
-rm -f "${DEST_BIN_DIR}/securepc-ctl" /usr/local/bin/securepc-ctl 2>/dev/null || true
+rm -f "${DEST_BIN_DIR}/securepc-ctl" /usr/local/bin/securepc-ctl /usr/sbin/securepc-ctl /usr/share/applications/securepc.desktop 2>/dev/null || true
+
+# Prune obsolete files, stale Python __pycache__/*.pyc bytecode, and retired assets from prior versions
+# while strictly preserving /etc/securepc configs, /var/lib/securepc/{keys,events.db*,models,...} & /var/log/securepc.
+/usr/bin/python3 -I "${DEST_BIN_DIR}/securepc-update.py" \
+    --cleanup-installed \
+    --src-dir "${SCRIPT_DIR}" \
+    --install-root "${INSTALL_ROOT}" \
+    --lists-dir "${DEST_LISTS_DIR}" || true
 
 # Remove any legacy Python-packaged securepc entry-point wrappers (e.g. 'from securepc.cli import main')
 TARGET_HOME_EARLY=""
@@ -451,6 +486,13 @@ if ls "${SRC_LISTS_DIR}"/*.txt >/dev/null 2>&1; then
         [ -f "${lf}" ] && install -o root -g root -m 0644 "${lf}" "${DEST_LISTS_DIR}/$(basename -- "${lf}")"
     done
 fi
+rm -f "${DEST_LISTS_DIR}"/*.tmp* "${DEST_RULES_DIR}"/.ipt.* "${DEST_RULES_DIR}"/.ipset.* 2>/dev/null || true
+# Record final manifest (including shipped static list files) so future updates prune any retired list/runtime files
+/usr/bin/python3 -I "${DEST_BIN_DIR}/securepc-update.py" \
+    --write-manifest \
+    --src-dir "${SCRIPT_DIR}" \
+    --install-root "${INSTALL_ROOT}" \
+    --lists-dir "${DEST_LISTS_DIR}" >/dev/null 2>&1 || true
 if [ ! -s "${DEST_LISTS_DIR}/world-geoip-v4.tsv" ]; then
     echo "    Building Worldwide RIR GeoIP & CIDR blocklists from upstream RIR feeds..."
     /usr/bin/python3 -I "${DEST_BIN_DIR}/build-ip-lists.py" --lists-dir "${DEST_LISTS_DIR}"
@@ -466,7 +508,8 @@ if ! id -u securepc-llm >/dev/null 2>&1; then
         || adduser -S -H -D -s /sbin/nologin securepc-llm 2>/dev/null || true
 fi
 if id -u securepc-llm >/dev/null 2>&1; then
-    install -d -o securepc-llm -g "$(id -gn securepc-llm 2>/dev/null || echo root)" -m 0700 "${VAR_LIB_DIR}/llm-sandbox" "${VAR_LIB_DIR}/llm-sandbox/cache"
+    install -d -o root -g root -m 0755 "${VAR_LIB_DIR}/llm-sandbox"
+    install -d -o securepc-llm -g "$(id -gn securepc-llm 2>/dev/null || echo root)" -m 0700 "${VAR_LIB_DIR}/llm-sandbox/cache"
 fi
 if command -v restorecon >/dev/null 2>&1 && command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null || echo Disabled)" != "Disabled" ]; then
     restorecon -R "${INSTALL_ROOT}" "${VAR_LIB_DIR}" 2>/dev/null || true
@@ -482,7 +525,7 @@ if [ -n "${TARGET_USER}" ] && [ "${LOG_GROUP}" = "securepc" ]; then
     usermod -aG securepc "${TARGET_USER}" 2>/dev/null || true
 fi
 
-install -d -o root -g "${LOG_GROUP}" -m 0750 "${VAR_LOG_DIR}"
+install -d -o root -g "${LOG_GROUP}" -m 0750 "${VAR_LOG_DIR}" "${VAR_LIB_DIR}/reports"
 for lf in \
     connections.log \
     outbound-internet.log outbound-summary.txt \
@@ -588,6 +631,7 @@ if [ -n "${TARGET_USER}" ]; then
     TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6 || true)"
     if [ -n "${TARGET_HOME}" ] && [ -d "${TARGET_HOME}/.config" ]; then
         mkdir -p "${TARGET_HOME}/.config/autostart"
+        rm -f "${TARGET_HOME}/.config/autostart/securepc-hud.desktop" 2>/dev/null || true
         cat <<EOF > "${TARGET_HOME}/.config/autostart/securepc-login-alert.desktop"
 [Desktop Entry]
 Type=Application
@@ -628,7 +672,7 @@ fi
 
 echo "==> [7/8] Installing hardened systemd units (boot-time firewall, daemon & weekly GeoIP updater)..."
 if command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ]; then
-    for legacy_unit in securepc.service securepc-daemon.service; do
+    for legacy_unit in securepc.service securepc-daemon.service securepc-hud.service; do
         if [ -f "/etc/systemd/system/${legacy_unit}" ]; then
             systemctl stop "${legacy_unit}" 2>/dev/null || true
             systemctl disable "${legacy_unit}" 2>/dev/null || true
@@ -676,7 +720,7 @@ Restart=always
 RestartSec=2
 PrivateTmp=yes
 ProtectSystem=full
-ReadWritePaths=/etc/sysctl.d /etc/ssh/sshd_config.d /var/lib/securepc /var/log/securepc
+ReadWritePaths=/etc/securepc /etc/sysctl.d /etc/ssh/sshd_config.d /var/lib/securepc /var/log/securepc
 ProtectHome=read-only
 UMask=0027
 MemoryHigh=4G

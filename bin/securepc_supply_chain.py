@@ -48,7 +48,7 @@ def _make_tls13_context() -> ssl.SSLContext:
 WAN_QUORUM_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("aws-checkip", "https://checkip.amazonaws.com"),
     ("ipify", "https://api.ipify.org"),
-    ("cloudflare-trace", "https://1.1.1.1/cdn-cgi/trace"),
+    ("icanhazip", "https://icanhazip.com"),
 )
 
 _WAN_CACHE_LOCK = threading.Lock()

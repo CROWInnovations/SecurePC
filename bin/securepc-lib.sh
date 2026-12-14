@@ -12,7 +12,7 @@
 PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/local/bin:/usr/bin:/bin"
 export PATH
 
-SECUREPC_VERSION="3.0.1"
+SECUREPC_VERSION="3.0.2"
 SECUREPC_INSTALL_ROOT="/usr/local/lib/securepc"
 SECUREPC_CONF_DIR="/etc/securepc"
 SECUREPC_VAR_LIB="/var/lib/securepc"
@@ -38,6 +38,8 @@ NFQUEUE_NUM="5353"
 ENABLE_OPENSSL_PROBES="1"
 SANDBOX_LAN_ONLY_USERS=""
 EXTRA_BLOCKED_COUNTRIES=""
+ENABLE_PUBLIC_PORT_TRIPWIRE="1"
+PUBLIC_TRIPWIRE_PORTS="20,21,22,23,3389,666"
 
 securepc_resolve_paths() {
     # Caller may pass its resolved BIN_DIR as $1
@@ -109,6 +111,8 @@ securepc_load_conf() {
             ENABLE_OPENSSL_PROBES)     ENABLE_OPENSSL_PROBES="${_val}" ;;
             SANDBOX_LAN_ONLY_USERS)    SANDBOX_LAN_ONLY_USERS="${_val}" ;;
             EXTRA_BLOCKED_COUNTRIES)   EXTRA_BLOCKED_COUNTRIES="${_val}" ;;
+            ENABLE_PUBLIC_PORT_TRIPWIRE) ENABLE_PUBLIC_PORT_TRIPWIRE="${_val}" ;;
+            PUBLIC_TRIPWIRE_PORTS)     PUBLIC_TRIPWIRE_PORTS="${_val}" ;;
         esac
     done < "${_conf_file}"
 }

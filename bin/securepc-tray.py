@@ -344,7 +344,7 @@ class SecurePCTrayApp:
     def _flash_tick(self) -> bool:
         if not self.running:
             return False
-        if self.cur_state == "blocked_outbound":
+        if self.cur_state in ("blocked_outbound", "emergency_lockdown"):
             self.flash_phase = not self.flash_phase
             self._set_icon_name("securepc-outbound-flash" if self.flash_phase else "securepc-outbound-alert")
         return True
@@ -365,9 +365,13 @@ class SecurePCTrayApp:
         lan_n = int(st.get("lan_peer_count", 0))
         rx_s = _fmt_bps(st.get("rx_bps", 0))
         tx_s = _fmt_bps(st.get("tx_bps", 0))
-        ver = st.get("version", "3.0.1")
+        ver = st.get("version", "3.0.2")
 
-        if sh == "blocked_outbound":
+        if sh == "emergency_lockdown" or st.get("emergency_lockdown"):
+            self.cur_state = "emergency_lockdown"
+            self._set_icon_name("securepc-outbound-alert", " LOCKDOWN")
+            hdr_st = "EMERGENCY LOCKDOWN"
+        elif sh == "blocked_outbound":
             self._set_icon_name("securepc-outbound-alert", f" !{out_b}")
             hdr_st = f"ALERT ({out_b} Outbound Block)"
         elif sh == "blocked_inbound":

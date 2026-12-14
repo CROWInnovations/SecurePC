@@ -2863,7 +2863,13 @@ def kernel_block_log_worker():
                 if kind == "BLK":
                     if category in ("TRIPWIRE", "PUBLIC-SSH") and ipc_server is not None:
                         try:
-                            ipc_server.notify_kernel_tripwire_block(dst_ip, dpt, proto, proc_name=pinfo.get("software") or pinfo.get("binary") or "")
+                            _pname = (
+                                pinfo.get("comm")
+                                or pinfo.get("software")
+                                or os.path.basename(str(pinfo.get("exe") or pinfo.get("binary") or ""))
+                                or ""
+                            )
+                            ipc_server.notify_kernel_tripwire_block(dst_ip, dpt, proto, proc_name=_pname)
                         except Exception:
                             pass
                     enqueue_connection(
@@ -3131,7 +3137,7 @@ def main():
             sys.stderr.write(f"[SecurePC] Warning: Forensic DB init degraded ({_db_exc}); continuing with flat logs.\n")
             forensic_db = None
         try:
-            ver_str = "3.0.1"
+            ver_str = "3.0.2"
             for vf in (os.path.join(BASE_DIR, "VERSION"), "/usr/local/lib/securepc/VERSION"):
                 if os.path.isfile(vf):
                     ver_str = open(vf, "r", encoding="utf-8").read().strip() or ver_str
