@@ -219,7 +219,7 @@
   $("brandAboutBtn")?.addEventListener("click", () => switchTab("about"));
   $("chipPqc")?.addEventListener("click", () => handleKpiAction("policy"));
 
-  const BOOT_UI_VERSION = "3.0.2";
+  const BOOT_UI_VERSION = "3.0.3";
   let updateInProgress = false;
   let reloadScheduled = false;
 

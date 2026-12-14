@@ -198,7 +198,7 @@ class SecurePCIPCServer:
         conf_dir: str = "/etc/securepc",
         unread_log_path: str = "/var/log/securepc/unread-alerts.log",
         unread_non_us_path: str = "/var/log/securepc/unread-non-us.log",
-        version: str = "3.0.2",
+        version: str = "3.0.3",
         status_callback: Optional[Callable[[], dict[str, Any]]] = None,
         db_recover_callback: Optional[Callable[[], Any]] = None,
         state_root_dir: str = "",
@@ -637,8 +637,8 @@ class SecurePCIPCServer:
         return rep
 
     def _system_twin_loop(self) -> None:
-        # Delay slightly after startup so firewall & sockets finish initializing first
-        for _ in range(5):
+        # Delay 15s after startup so firewall, sockets & post-install `securepc doctor` finish uncontended first
+        for _ in range(15):
             if not self._running:
                 return
             time.sleep(1.0)

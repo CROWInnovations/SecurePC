@@ -710,7 +710,7 @@ def main() -> int:
             wf.write("198.51.100.10/32 # added=2026-12-14 08:00:00 | port=443 | note=SOC Bastion API\n")
         with open(os.path.join(sc_conf, "ignore-rules.json"), "w", encoding="utf-8") as wf:
             json.dump([{"id": "ign-demo01", "scope": "PROC_TARGET", "process": "systemd-timesyncd", "target": "ntp.ubuntu.com", "target_kind": "DOMAIN", "port": "123", "added": "2026-12-14 08:00:00", "note": "Routine NTP clock sync"}], wf)
-        sc_ver = "3.0.2"
+        sc_ver = "3.0.3"
         vf_p = os.path.join(BASE_DIR, "VERSION")
         if os.path.isfile(vf_p):
             try:

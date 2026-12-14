@@ -2,11 +2,11 @@
   <img src="securepc_banner.jpg" alt="SecurePC — Linux Kernel nftables Firewall, Endpoint Forensics & Post-Quantum Defense" width="100%">
 </p>
 
-# SecurePC (`v3.0.2`)
+# SecurePC (`v3.0.3`)
 
 **Autonomous Linux Kernel `nftables` / `NFQUEUE` Firewall, Deterministic ELF & Package Forensics, Offline Sub-National GeoIP Telemetry, Self-Healing Hardening, and CNSA 2.0 Post-Quantum Containment Platform.**
 
-[![Version](https://img.shields.io/badge/Release-v3.0.2-0f766e.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v3.0.3-0f766e.svg)](CHANGELOG.md)
 [![Distros](https://img.shields.io/badge/Linux-Debian%20%7C%20Ubuntu%20%7C%20Mint%20%7C%20Fedora%20%7C%20RHEL%20%7C%20Arch%20%7C%20openSUSE%20%7C%20Alpine-1e3a8a.svg)](docs/USER_GUIDE.md#1-supported-linux-distributions--installation)
 [![PQC](https://img.shields.io/badge/Cryptography-CNSA%202.0%20ML--KEM--1024%20%7C%20ML--DSA--87%20%7C%20SLH--DSA%20%7C%20SQLCipher-065f46.svg)](docs/TECHNICAL_GUIDE.md#7-cnsa-20-post-quantum-cryptography-posix-mlock--holistic-os-event-db)
 [![Telemetry](https://img.shields.io/badge/Forensics-100%25%20Local%20Measured%20Data-334155.svg)](docs/TECHNICAL_GUIDE.md)
@@ -20,8 +20,8 @@
 | :--- | :--- |
 | **[General User Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** | Multi-distro Linux installation, console & GTK3 tray navigation, 4-deck Forensics maps & heatmaps, optional non-root `llama.cpp` setup, encrypted Gmail / SMS / Voice alerts, private Discord bot bridge, and report export. |
 | **[Deep-Dive Technical Guide (`docs/TECHNICAL_GUIDE.md`)](docs/TECHNICAL_GUIDE.md)** | Full subsystem engineering breakdown, Mermaid architecture & packet-flow diagrams, binary atlas schemas, `nftables` + `NFQUEUE` DPI, non-root `llama.cpp` + `gguf-recon` containment, deterministic `dpkg`/`rpm`/`pacman` ELF verification, and CNSA 2.0 PQC specifications. |
-| **[Linux Parity Upgrade Guide (`UPGRADE_GUIDE.md`)](UPGRADE_GUIDE.md)** | File-by-file architectural blueprint and `WinSecurePC v2.0.5` -> `SecurePC v3.0.2` cross-platform parity specification. |
-| **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** | Release history and semantic versioning record through `v3.0.2`. |
+| **[Linux Parity Upgrade Guide (`UPGRADE_GUIDE.md`)](UPGRADE_GUIDE.md)** | File-by-file architectural blueprint and `WinSecurePC v2.0.5` -> `SecurePC v3.0.3` cross-platform parity specification. |
+| **[Changelog (`CHANGELOG.md`)](CHANGELOG.md)** | Release history and semantic versioning record through `v3.0.3`. |
 | **[IP & Range Inventory (`IP-AND-RANGE-INVENTORY.md`)](IP-AND-RANGE-INVENTORY.md)** | Sovereign GeoIP blocklists, RFC private exemptions, and protocol range reference. |
 
 ---
@@ -52,11 +52,11 @@ Out-of-the-box dependency resolution, init integration (`systemd`, `OpenRC`, `Sy
 
 ---
 
-## Visual Overview (`v3.0.2`)
+## Visual Overview (`v3.0.3`)
 
 ### Live Socket Telemetry, WAN City/State Quorum, Centered LLM Bar & Emergency `BLOCK` Control
 <p align="center">
-  <img src="assets/console-live.png" alt="SecurePC v3.0.2 Live Connections, WAN City/State Quorum & Perimeter Console" width="100%">
+  <img src="assets/console-live.png" alt="SecurePC v3.0.3 Live Connections, WAN City/State Quorum & Perimeter Console" width="100%">
 </p>
 
 ### Forensics — Unified All-Browsers & Multi-Account QUIC Flow Map + Local System Access Topology
@@ -102,7 +102,7 @@ git clone https://github.com/CROWInnovations/SecurePC.git
 cd SecurePC
 sudo ./install.sh
 
-# 2. Run the 16-suite offline security, PQC, firewall, sandbox, RCE/BoF, and upgrade verification test runner
+# 2. Run the 17-suite offline security, PQC, firewall, sandbox, RCE/BoF, and upgrade verification test runner
 python3 -m unittest tests/test_securepc_v2.py -v
 
 # 3. Verify live daemon, nftables perimeter, and CNSA 2.0 SQLCipher vault health

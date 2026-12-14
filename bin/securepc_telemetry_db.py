@@ -240,7 +240,7 @@ class HolisticLinuxTelemetryDB:
             except Exception:
                 pass
         return {
-            "version": "3.0.2",
+            "version": "3.0.3",
             "cipher": "AES-256-GCM",
             "hash": "SHA-512",
             "total_records": 0,

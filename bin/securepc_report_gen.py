@@ -103,12 +103,12 @@ def generate_forensic_docx_bytes(
     import io
 
     ts_utc = report_data.get("generated_utc") or time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    title = report_data.get("title") or "SecurePC v3.0.2 — Defensive Blue-Team Forensic Report"
+    title = report_data.get("title") or "SecurePC v3.0.3 — Defensive Blue-Team Forensic Report"
     summary = report_data.get("executive_summary") or "Automated Linux kernel firewall, process lineage, and CNSA 2.0 Post-Quantum audit report."
 
     body_parts: list[str] = [
         _w_p(title, bold=True, size_half_pt=32, color_hex="0F172A", spacing_after=80),
-        _w_p(f"Generated: {ts_utc}  |  Platform: SecurePC v3.0.2 (Linux)  |  Crypto: CNSA 2.0 Dual-PQC", bold=False, size_half_pt=18, color_hex="475569", spacing_after=200),
+        _w_p(f"Generated: {ts_utc}  |  Platform: SecurePC v3.0.3 (Linux)  |  Crypto: CNSA 2.0 Dual-PQC", bold=False, size_half_pt=18, color_hex="475569", spacing_after=200),
         _w_p("1. Executive Forensic Briefing", bold=True, size_half_pt=24, color_hex="0F172A", spacing_after=100),
         _w_p(summary, bold=False, size_half_pt=20, color_hex="1E293B", spacing_after=180),
     ]
@@ -212,7 +212,7 @@ def generate_forensic_html_bytes(
 ) -> bytes:
     """Build a self-contained Dark-Obsidian HTML report with inline base64 PNG maps."""
     ts_utc = html.escape(str(report_data.get("generated_utc") or time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())))
-    title = html.escape(str(report_data.get("title") or "SecurePC v3.0.2 — Defensive Forensic Report"))
+    title = html.escape(str(report_data.get("title") or "SecurePC v3.0.3 — Defensive Forensic Report"))
     summary = html.escape(str(report_data.get("executive_summary") or ""))
 
     kpi_html = "".join(

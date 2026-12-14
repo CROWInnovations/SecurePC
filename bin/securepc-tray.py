@@ -365,7 +365,7 @@ class SecurePCTrayApp:
         lan_n = int(st.get("lan_peer_count", 0))
         rx_s = _fmt_bps(st.get("rx_bps", 0))
         tx_s = _fmt_bps(st.get("tx_bps", 0))
-        ver = st.get("version", "3.0.2")
+        ver = st.get("version", "3.0.3")
 
         if sh == "emergency_lockdown" or st.get("emergency_lockdown"):
             self.cur_state = "emergency_lockdown"

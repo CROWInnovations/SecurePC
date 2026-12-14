@@ -394,7 +394,7 @@ class SecurePCCommsAndDiscordEngine:
             t_headers = {
                 "Authorization": f"Bearer {auth_tok}",
                 "Content-Type": "application/json",
-                "User-Agent": "SecurePC-AlertDispatcher/3.0.2",
+                "User-Agent": "SecurePC-AlertDispatcher/3.0.3",
             }
             for dst in sms_list[:10]:
                 payload_b = json.dumps({"from": from_num, "to": dst, "text": alert_text[:480]}).encode("utf-8")
@@ -423,7 +423,7 @@ class SecurePCCommsAndDiscordEngine:
             headers = {
                 "Authorization": f"Basic {basic}",
                 "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": "SecurePC-AlertDispatcher/3.0.2",
+                "User-Agent": "SecurePC-AlertDispatcher/3.0.3",
             }
 
             for dst in sms_list[:10]:
@@ -486,7 +486,7 @@ class SecurePCCommsAndDiscordEngine:
         url = f"{DISCORD_API_BASE}{api_path}"
         headers = {
             "Authorization": f"Bot {bot_token}",
-            "User-Agent": "DiscordBot (https://github.com/CROWInnovations/SecurePC, 3.0.2)",
+            "User-Agent": "DiscordBot (https://github.com/CROWInnovations/SecurePC, 3.0.3)",
         }
 
         if file_attachment is not None:
@@ -570,7 +570,7 @@ class SecurePCCommsAndDiscordEngine:
 
         if low in ("help", "commands"):
             return (
-                f"**SecurePC v{st.get('version', '3.0.2')} Private Channel Commands**\n"
+                f"**SecurePC v{st.get('version', '3.0.3')} Private Channel Commands**\n"
                 "• `status` — Firewall, PQC vault & active throughput summary\n"
                 "• `connections` — Active external & LAN connection counts\n"
                 "• `blocks` — Blocked outbound/inbound & tripwire counts\n"
@@ -582,7 +582,7 @@ class SecurePCCommsAndDiscordEngine:
             )
         if low == "status":
             return (
-                f"🛡 **SecurePC v{st.get('version', '3.0.2')}** · Firewall: `{st.get('backend', 'nftables')}` · "
+                f"🛡 **SecurePC v{st.get('version', '3.0.3')}** · Firewall: `{st.get('backend', 'nftables')}` · "
                 f"PQC: `{st.get('pqc_tier', 'CNSA-2.0')}` · Events Sealed: `{dbc.get('total_events', 0)}`",
                 None,
             )
@@ -706,7 +706,7 @@ class SecurePCCommsAndDiscordEngine:
         self._runtime["tripwire_blocks"] += 1
         subj = f"[SecurePC EMERGENCY] Outbound Port {tripwire_event.get('port')} Blocked"
         body = (
-            f"SecurePC v3.0.2 Outbound Public-Port Tripwire Triggered\n"
+            f"SecurePC v3.0.3 Outbound Public-Port Tripwire Triggered\n"
             f"Time (UTC): {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())}\n"
             f"Restricted Port: {tripwire_event.get('port')}\n"
             f"Target: {tripwire_event.get('target')}\n"

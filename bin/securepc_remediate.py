@@ -717,7 +717,11 @@ class HardeningRemediationManager:
                             "ok": True,
                         })
 
-                ver = active_db.verify_chain()
+                use_inc = bool(not heal_audit_chain and not standalone_db_heal)
+                try:
+                    ver = active_db.verify_chain(incremental=use_inc)
+                except TypeError:
+                    ver = active_db.verify_chain()
                 if not ver.get("valid") and heal_audit_chain:
                     rep = active_db.repair_audit_chain()
                     # Drain repair_audit_chain event

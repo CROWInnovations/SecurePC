@@ -1,6 +1,6 @@
-# SecurePC (`v3.0.2`) — General User Guide: Linux Installation, Configuration & Daily Operations
+# SecurePC (`v3.0.3`) — General User Guide: Linux Installation, Configuration & Daily Operations
 
-This guide covers installing **SecurePC `v3.0.2`** across modern Linux distributions, navigating the dark-obsidian console and GTK3 system tray, investigating processes and browser sessions across all four Forensics sub-pages, configuring optional local/cloud LLM triage, and setting up encrypted Gmail, SMS/Google Voice tripwire alerts, and a private Discord bot channel.
+This guide covers installing **SecurePC `v3.0.3`** across modern Linux distributions, navigating the dark-obsidian console and GTK3 system tray, investigating processes and browser sessions across all four Forensics sub-pages, configuring optional local/cloud LLM triage, and setting up encrypted Gmail, SMS/Google Voice tripwire alerts, and a private Discord bot channel.
 
 > [!NOTE]
 > For internal `nftables`/`NFQUEUE` packet pipelines, binary atlas schemas, non-root `llama.cpp` + `gguf-recon` sandbox enforcement, and CNSA 2.0 Post-Quantum Cryptography internals, see the **[Deep-Dive Technical & Architecture Guide](TECHNICAL_GUIDE.md)**.
@@ -22,7 +22,7 @@ This guide covers installing **SecurePC `v3.0.2`** across modern Linux distribut
 ## 1. Supported Linux Distributions & Installation
 
 ### Supported Linux Platforms
-SecurePC `v3.0.2` automatically detects your distribution, package manager, init supervisor (`systemd`, `OpenRC`, `SysVinit`), and firewall backend (`nftables` primary, `iptables`/`ipset` fallback):
+SecurePC `v3.0.3` automatically detects your distribution, package manager, init supervisor (`systemd`, `OpenRC`, `SysVinit`), and firewall backend (`nftables` primary, `iptables`/`ipset` fallback):
 * **Debian / Ubuntu / Mint Family (`apt`):** Ubuntu `20.04` / `22.04` / `24.04+`, Debian `11` / `12` / `13`, Linux Mint `21` / `22`, Pop!_OS, Kali Linux, Zorin OS, Raspberry Pi OS (`x86_64` & `aarch64`).
 * **Fedora / Enterprise Linux Family (`dnf` / `yum`):** Fedora `39–41+`, RHEL `8` / `9`, Rocky Linux `8` / `9`, AlmaLinux `8` / `9`, Oracle Linux.
 * **Arch Family (`pacman`):** Arch Linux, Manjaro, EndeavourOS.
@@ -63,7 +63,7 @@ securepc doctor
 ## 2. Console Layout: Top Banner, Tactical Toolbar, Tabs & Status Footer
 
 <p align="center">
-  <img src="../assets/console-live.png" alt="SecurePC v3.0.2 Main Console Layout" width="100%">
+  <img src="../assets/console-live.png" alt="SecurePC v3.0.3 Main Console Layout" width="100%">
 </p>
 
 ### Eye-Comfort Palette

@@ -1573,6 +1573,140 @@ class TestSecurePCv2(unittest.TestCase):
             for wf_name in expected["web"]:
                 self.assertTrue(os.path.isfile(os.path.join(fake_web, wf_name)), f"Active web file missing: {wf_name}")
 
+    def test_17_v303_large_scale_pqc_db_verify_nonblocking_ipc_and_sigterm_abort(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory(prefix="spc_v303_db_") as td:
+            vault = SecurePCPQCVault(keys_dir=os.path.join(td, "keys"))
+            vault.ensure_initialized()
+            db_path = os.path.join(td, "large_events.db")
+            db = SecurePCForensicDB(db_path, vault=vault, checkpoint_batch_size=50, retention_days=30, max_events=20000)
+
+            # 1. Insert 6,000 events across 120 checkpoints (including Unicode/escaped paths & out-of-order ts_epoch)
+            base_ts = time.time() - (40 * 86400.0)
+            batch: list[dict] = []
+            for i in range(6000):
+                # Deliberately jitter ts_epoch out of ID order around the 30-day retention boundary
+                if i < 1500:
+                    ts_ep = base_ts + (i * 10.0) + (-120.0 if (i % 2 == 1) else 120.0)
+                else:
+                    ts_ep = time.time() - 3600.0 + (i * 0.1)
+                batch.append({
+                    "ts_epoch": ts_ep,
+                    "ts_iso": f"2026-12-14T12:00:{i % 60:02d}Z",
+                    "direction": "OUTBOUND" if (i % 3) else "INBOUND",
+                    "scope": "LAN" if (i % 2 == 0) else "PUBLIC",
+                    "verdict": "BLOCKED" if (i % 17 == 0) else "ALLOWED",
+                    "category": "HTTPS",
+                    "country_cc": "LAN" if (i % 2 == 0) else "US",
+                    "proto": "TCP",
+                    "src_ip": "192.0.2.10",
+                    "src_port": 30000 + (i % 20000),
+                    "dst_ip": "198.51.100.42",
+                    "dst_port": 443,
+                    "domain": f"h{i % 97}.example.com",
+                    "pid": 1000 + (i % 200),
+                    "binary": "/usr/bin/curl" if (i % 5) else '/opt/app/"weird"\\bin',
+                    "sha256": "ab" * 32,
+                })
+                if len(batch) == 50:
+                    db.insert_events_batch(batch)
+                    db.seal_checkpoint(force=True)
+                    batch = []
+
+            # Spy on SQL queries during cold verify_chain() to confirm ZERO per-checkpoint COUNT(*) scans
+            orig_query = db._conn.query
+            query_calls: list[str] = []
+
+            def _spy_query(sql: str, params: tuple = ()):
+                query_calls.append(sql)
+                return orig_query(sql, params)
+
+            db._conn.query = _spy_query
+            try:
+                t0 = time.perf_counter()
+                ver_cold = db.verify_chain(incremental=False)
+                cold_dt = time.perf_counter() - t0
+            finally:
+                db._conn.query = orig_query
+
+            self.assertTrue(ver_cold["valid"], ver_cold)
+            self.assertEqual(ver_cold["events_verified"], 6000)
+            self.assertEqual(ver_cold["checkpoints_verified"], 120)
+            self.assertLess(cold_dt, 5.0, f"Cold verify of 6k events/120 checkpoints took too long: {cold_dt:.2f}s")
+            count_queries = [q for q in query_calls if "COUNT(*)" in q.upper()]
+            self.assertEqual(len(count_queries), 0, f"verify_chain must never scan COUNT(*): {count_queries}")
+            # 120 checkpoints in 25-checkpoint chunks -> at most 5 event range queries (not 120!)
+            ev_range_queries = [q for q in query_calls if "FROM events WHERE id >=" in q]
+            self.assertLessEqual(len(ev_range_queries), 6)
+
+            # 2. Incremental heartbeat verification (O(new_events)) after adding 50 new events
+            counts_before = db.get_summary_counts()
+            self.assertEqual(counts_before["total_events"], 6000)
+            db.insert_event({
+                "direction": "OUTBOUND", "scope": "PUBLIC", "verdict": "FLAGGED",
+                "country_cc": "DE", "proto": "TCP", "src_ip": "192.0.2.10",
+                "src_port": 51111, "dst_ip": "203.0.113.77", "dst_port": 443,
+                "domain": "new.example.com", "pid": 4321,
+            })
+            # O(1) incremental summary cache update without full GROUP BY rescan
+            counts_after = db.get_summary_counts()
+            self.assertEqual(counts_after["total_events"], 6001)
+            self.assertEqual(counts_after["flagged_non_us"], 1)
+
+            t1 = time.perf_counter()
+            ver_inc = db.verify_chain(incremental=True)
+            inc_dt = time.perf_counter() - t1
+            self.assertTrue(ver_inc["valid"], ver_inc)
+            self.assertTrue(ver_inc.get("incremental"))
+            self.assertEqual(ver_inc["events_verified"], 6001)
+            self.assertEqual(ver_inc["checkpoints_verified"], 121)
+            self.assertLess(inc_dt, 0.5)
+
+            # 3. Monotonic retention pruning with jittered ts_epoch must keep chain 100% valid (zero internal gaps)
+            db._prune_old_events()
+            ver_pruned = db.verify_chain(incremental=False)
+            self.assertTrue(ver_pruned["valid"], ver_pruned)
+            self.assertLess(ver_pruned["events_verified"], 6001)
+            self.assertGreater(ver_pruned["events_verified"], 4000)
+
+            # 4. Unauthorized head-row deletion ABOVE signed retention_floor MUST be caught
+            min_row = db._conn.query("SELECT MIN(id) AS m FROM events")[0]["m"]
+            db._conn.execute("DELETE FROM events WHERE id = ?", (int(min_row),))
+            ver_head_del = db.verify_chain(incremental=False)
+            self.assertFalse(ver_head_del["valid"], "Unauthorized head deletion above retention_floor must fail")
+
+            # 5. Streamed repair_audit_chain() must heal and re-sign retention_floor cleanly
+            rep = db.repair_audit_chain()
+            self.assertTrue(rep["repaired"])
+            self.assertTrue(rep["verification"]["valid"], rep)
+
+            # 6. Non-blocking get_summary_counts() & fast close() cancellation under maintenance lock contention
+            warm_counts = db.get_summary_counts()
+            self.assertGreater(warm_counts["total_events"], 4000)
+            hold_ev = threading.Event()
+            release_ev = threading.Event()
+
+            def _hold_lock():
+                with db._lock:
+                    hold_ev.set()
+                    release_ev.wait(timeout=3.0)
+
+            th = threading.Thread(target=_hold_lock, daemon=True)
+            th.start()
+            hold_ev.wait(timeout=2.0)
+            try:
+                t_nb = time.perf_counter()
+                nb_counts = db.get_summary_counts()
+                self.assertLess(time.perf_counter() - t_nb, 0.1, "get_summary_counts must not block when cached")
+                self.assertEqual(nb_counts["total_events"], warm_counts["total_events"])
+            finally:
+                release_ev.set()
+                th.join(timeout=2.0)
+
+            db.close()
+            self.assertFalse(db.verify_chain()["valid"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
