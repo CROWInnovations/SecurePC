@@ -1,0 +1,23 @@
+{
+  "name": "SecurePC Console",
+  "short_name": "SecurePC",
+  "description": "SecurePC Linux Kernel Firewall, Network Telemetry & Post-Quantum Forensic Dashboard",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080d16",
+  "theme_color": "#0b121e",
+  "icons": [
+    {
+      "src": "/shield-icon-64.png",
+      "sizes": "64x64",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/shield-icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

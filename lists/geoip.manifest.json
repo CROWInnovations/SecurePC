@@ -1,0 +1,10 @@
+{
+  "format": "WSPGEO01",
+  "built_utc": "2026-12-05T22:11:37Z",
+  "ipv4_intervals": 143841,
+  "ipv6_intervals": 69539,
+  "provider_hints": 73,
+  "countries_count": 239,
+  "size_bytes": 2691781,
+  "sha256": "d1194f2bc1918fda070870f5997e68e1e5af67eade1ae192fcfebf42e640912c"
+}

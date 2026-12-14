@@ -1,0 +1,1678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SecurePC — Linux Kernel Firewall, Local Network &amp; PQC Forensic Console</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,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" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/shield-icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/shield-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- POP-OUT MULTI-MONITOR FULL-SCREEN MAP HEADER (ACTIVE ONLY IN ?popout=access|forensics) -->
+  <header class="popout-topbar hidden" id="popoutTopBar">
+    <div class="topbar-left">
+      <span class="badge b-allowed" id="popoutLiveBadge">● LIVE UPDATING</span>
+      <span class="brand-name" id="popoutTitle">SECUREPC — LIVE ACCESS TOPOLOGY MAP</span>
+      <span class="muted mono" id="popoutSubMeta">Drag window to any monitor · Resize freely · Multi-select &amp; drag cards</span>
+    </div>
+    <div class="topbar-right" id="popoutQuickControls">
+      <div class="action-row" id="popoutAccessQuickRange" style="gap:4px">
+        <button type="button" class="btn btn-xs" data-pop-range="today">Today</button>
+        <button type="button" class="btn btn-xs" data-pop-range="24h">24h</button>
+        <button type="button" class="btn btn-xs" data-pop-range="7d">7d</button>
+        <button type="button" class="btn btn-xs btn-cyan" data-pop-range="30d">30d</button>
+        <button type="button" class="btn btn-xs" data-pop-range="90d">90d</button>
+        <button type="button" class="btn btn-xs btn-cyan" id="btnPopoutSync" title="Sync live delta now">↻ Sync</button>
+      </div>
+      <button type="button" class="btn btn-sm btn-amber" id="btnPopoutScreenshot" title="Save high-resolution PNG screenshot to your chosen local folder">📷 Screenshot</button>
+      <button type="button" class="btn btn-sm btn-cyan" id="btnPopoutFullscreen" title="Toggle borderless monitor fullscreen">⛶ Fullscreen</button>
+      <button type="button" class="btn btn-sm btn-crimson" id="btnPopoutClose" title="Close popped-out map window">✕ Close</button>
+    </div>
+  </header>
+
+  <!-- TOP COMPACT STATUS HEADER (WINSECUREPC v2.0.5 1:1 PARITY: CLICKABLE BRAND -> ABOUT, NO SERVICE ON PILL, AUTO-CENTERED LLM, FW & SPEEDS IN FOOTER) -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="brand-about-btn" id="brandAboutBtn" title="Open About SecurePC v3.0.1 &amp; CNSA 2.0 Architecture">
+      <img class="shield-svg shield-img" id="topShield" src="data:image/png;base64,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" width="28" height="28" alt="SecurePC Shield" />
+      <span class="brand-name">SECUREPC</span>
+      <span class="brand-ver" id="verBadge">v3.0.1</span>
+      </button>
+      <span class="chip chip-neutral" id="chipNic">NIC · detecting…</span>
+      <span class="chip chip-cyan" id="chipWan" title="3-Provider TLS 1.3 WAN IP Quorum + Offline City/State Lookup">WAN · Offline / Local</span>
+      <span class="chip chip-neutral" id="chipDataTotal" title="Cumulative Session Network Transfer">Total · 0 MB</span>
+    </div>
+
+    <div class="topbar-center">
+      <div class="llm-top-pill hidden" id="topLlmCenterBar" role="group" aria-label="Defensive LLM Mode Controls">
+        <span class="llm-top-lbl">LLM:</span>
+        <button type="button" class="llm-mode-btn" id="btnTopLlmStart" title="Run Defensive Forensics Director &amp; 4 Sub-Agents Sweep">▶ Start</button>
+        <button type="button" class="llm-mode-btn active-stop" id="btnTopLlmStop" title="Stop LLM Engine">■ Stop</button>
+        <button type="button" class="llm-mode-btn" id="btnTopLlmAuto" title="Continuous Scheduled Multi-Agent Sweep">↻ Auto</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span class="chip chip-pqc" id="chipPqc" title="Post-Quantum Cryptographic Database Status">PQC · ML-KEM-1024 · ML-DSA-87</span>
+      <button class="btn btn-sm btn-cyan" id="btnCliHelpTop" title="Open SecurePC CLI Command Reference">? Help</button>
+      <button class="btn btn-sm btn-emerald" id="btnAck">Ack Alerts</button>
+    </div>
+  </header>
+
+  <!-- 6-CARD WINSECUREPC KPI SUMMARY STRIP (SECUREPC_BLOCKS_ALLOW_PATCH_V2) -->
+  <section class="kpi-strip">
+    <div class="kpi-card" data-kpi-action="live-allowed" role="button" tabindex="0" title="Click to inspect Allowed active connections">
+      <div class="kpi-lbl">ALLOWED ACTIVE</div>
+      <div class="kpi-val emerald" id="kAllowed">0</div>
+      <div class="kpi-sub" id="kAllowedSub">0 encrypted records</div>
+    </div>
+    <div class="kpi-card kpi-cyan" data-kpi-action="lan" role="button" tabindex="0" title="Click to open Local Network (LAN) &amp; Containers view">
+      <div class="kpi-lbl">LOCAL NETWORK (LAN)</div>
+      <div class="kpi-val cyan" id="kLanPeers">0</div>
+      <div class="kpi-sub" id="kLanSub">0 peers · 0 LAN flows</div>
+    </div>
+    <div class="kpi-card kpi-crimson-card" data-kpi-action="blocked-outbound" role="button" tabindex="0" title="Click to inspect Outbound Blocks (SQLCipher + unread queue)">
+      <div class="kpi-lbl">OUTBOUND BLOCKS</div>
+      <div class="kpi-val crimson" id="kOutBlk">0</div>
+      <div class="kpi-sub" id="kOutSub">Geo · Public SSH · DoH</div>
+    </div>
+    <div class="kpi-card kpi-amber-card" data-kpi-action="blocked-inbound-nonus" role="button" tabindex="0" title="Click to inspect Inbound Blocks &amp; Non-US Flags">
+      <div class="kpi-lbl">INBOUND / NON-US</div>
+      <div class="kpi-val amber" id="kInBlk">0</div>
+      <div class="kpi-sub" id="kInSub">Perimeter drops &amp; flags</div>
+    </div>
+    <div class="kpi-card" data-kpi-action="policy" role="button" tabindex="0" title="Click to inspect Post-Quantum Vault &amp; ML-DSA-87 Audit Chain">
+      <div class="kpi-lbl">PQC VAULT &amp; CHAIN</div>
+      <div class="kpi-val emerald kpi-val-sm" id="kPqcAlg">ML-KEM-1024</div>
+      <div class="kpi-sub" id="kPqcSub">SQLCipher AES-256 · 0 ckpts</div>
+    </div>
+    <div class="kpi-card kpi-spark" data-kpi-action="live-all" role="button" tabindex="0" title="Click to view all Live Connections">
+      <div class="kpi-lbl">LIVE ACTIVITY (60S)</div>
+      <canvas id="rateSpark" width="240" height="42"></canvas>
+    </div>
+  </section>
+
+  <!-- TAB DECK BAR + INLINE QUICK BLOCK & FILTER -->
+  <nav class="deck-bar" role="tablist">
+    <div class="deck-tabs">
+      <button class="tab-btn active" data-tab="live">Live Connections</button>
+      <button class="tab-btn tab-cyan" data-tab="lan">Local Network (LAN)</button>
+      <!-- SECUREPC_WHITELIST_COLS_PATCH_V3 -->
+      <button class="tab-btn tab-crimson" data-tab="blocked">Blocked <span class="tab-count" id="tabBlkCount">0</span></button>
+      <button class="tab-btn tab-emerald" data-tab="whitelist">Whitelist <span class="tab-count tab-count-emerald" id="tabWlCount">0</span></button>
+      <!-- SECUREPC_IGNORED_TAB_PATCH_V4 -->
+      <button class="tab-btn" data-tab="ignored" title="Muted repeating traffic — still enforced by firewall &amp; tracked in SQLCipher">Ignored <span class="tab-count tab-count-muted" id="tabIgnCount">0</span></button>
+      <button class="tab-btn" data-tab="scanner">Logging &amp; Scanner</button>
+      <span class="tab-sep"></span>
+      <button class="tab-btn tab-orange" data-tab="policy">Region &amp; FVEY Policy</button>
+      <button class="tab-btn tab-crimson" data-tab="forensics">Forensics</button>
+      <button class="tab-btn tab-cyan hidden" id="tabBtnLlm" data-tab="llm" title="Multi-Agent Defensive Forensics LLM Director &amp; Containment Ledger">LLM</button>
+      <button class="tab-btn tab-crimson" data-tab="privesc">PrivEsc &amp; SUID</button>
+      <button type="button" class="tab-btn tab-emerald" data-tab="hardening">Hardening &amp; Twin</button>
+      <button type="button" class="tab-btn" data-tab="settings">Settings</button>
+      <button type="button" class="tab-btn" data-tab="about">About</button>
+    </div>
+
+    <div class="deck-tools">
+      <div class="quick-block-group">
+        <span class="qb-lbl">Quick Block:</span>
+        <input type="text" id="quickBlockInput" class="input-inline" placeholder="IP, CIDR, or domain…" />
+        <button class="btn btn-sm btn-crimson" id="btnQuickBlockInline">Block</button>
+      </div>
+      <input type="text" id="globalFilter" class="input-inline filter-input" placeholder="Filter live flows…" />
+      <button class="btn btn-sm" id="btnResetTableCols" title="Reset column order &amp; sort on the active tab table">Reset Columns</button>
+      <label class="pause-stacked-lbl" title="Pause live row updates while inspecting tables">
+        <input type="checkbox" id="deckPauseUpdates" />
+        <span class="pause-stacked-words"><span>Pause</span><span>Row</span><span>Updates</span></span>
+      </label>
+      <button type="button" class="btn-octagon-block" id="btnBlockTrafficOctagon" title="Toggle <50ms Atomic Emergency External Traffic Lockdown (LAN Admin Exempted)">BLOCK</button>
+    </div>
+  </nav>
+
+  <!-- FULL-HEIGHT FRAMED WORKSPACE DECK -->
+  <main class="deck-frame" id="deckFrame">
+    <!-- TAB 1: LIVE CONNECTIONS -->
+    <section class="tab-pane active" id="pane-live">
+      <div class="pane-scroll">
+        <table class="data-table sortable" id="liveTable">
+          <thead>
+            <tr>
+              <th data-sort="ts_epoch">Time</th>
+              <th data-sort="direction">Dir</th>
+              <th data-sort="software">Process / Service</th>
+              <th data-sort="scope">Scope</th>
+              <th data-sort="src_ip">SRC</th>
+              <th data-sort="dst_ip">DST</th>
+              <th data-sort="domain">Domain / TLS</th>
+              <th data-sort="cert_summary">Cert</th>
+              <th data-sort="country_cc">CC</th>
+              <th data-sort="verdict">Firewall</th>
+            </tr>
+          </thead>
+          <tbody id="liveTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <div class="action-row">
+          <button class="btn btn-sm btn-amber" id="btnSelInvestigate" disabled>Investigate Selected</button>
+          <button class="btn btn-sm btn-cyan" id="btnSelCopy" disabled>Copy Flow &amp; Cert</button>
+          <button class="btn btn-sm btn-emerald" id="btnSelAllow" disabled>Allow</button>
+          <button class="btn btn-sm btn-orange" id="btnSelTemp" disabled>Allow 15m</button>
+          <button class="btn btn-sm" id="btnSelIgnore" disabled title="Mute dashboard alerts for this repeating traffic while keeping firewall blocks &amp; SQLCipher logging active">Ignore</button>
+          <button class="btn btn-sm btn-crimson" id="btnSelBlock" disabled>Block Peer</button>
+        </div>
+        <div class="action-row">
+          <select id="liveScopeFilter" class="select-sm">
+            <option value="ALL">All Scopes</option>
+            <option value="PUBLIC">Public Only</option>
+            <option value="LAN">LAN / Docker Only</option>
+          </select>
+          <select id="liveVerdictFilter" class="select-sm">
+            <option value="ALL">All Verdicts</option>
+            <option value="ALLOWED">Allowed</option>
+            <option value="FLAGGED">Non-US</option>
+            <option value="BLOCKED">Blocked</option>
+          </select>
+          <label class="chk-inline"><input type="checkbox" id="liveDedup" checked /> Collapse Bursts</label>
+          <label class="chk-inline" title="Show traffic matching active Ignore rules"><input type="checkbox" id="liveShowIgnored" /> Show Ignored</label>
+          <label class="chk-inline"><input type="checkbox" id="livePause" /> Pause</label>
+          <span class="muted mono" id="liveMeta">0 flows</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LOCAL NETWORK (LAN & CONTAINERS) -->
+    <section class="tab-pane" id="pane-lan">
+      <div class="lan-top-grid">
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>LOCAL INTERFACES &amp; DOCKER BRIDGES</span><span class="muted mono" id="lanNicCount">0</span></div>
+          <div id="lanInterfaces" class="subcard-scroll"></div>
+        </div>
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>ACTIVE LAN PEERS &amp; CONTAINERS</span><span class="muted mono" id="lanPeerCountHdr">0</span></div>
+          <div id="lanPeers" class="subcard-scroll"></div>
+        </div>
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr"><span>LOCAL LISTENING SERVICES &amp; PORTS</span><span class="muted mono" id="lanListenCount">0</span></div>
+          <div id="lanListeners" class="subcard-scroll"></div>
+        </div>
+      </div>
+
+      <div class="subcard subcard-flex mt-8">
+        <div class="subcard-hdr">
+          <span class="cyan">LIVE LOCAL NETWORK TRAFFIC (RFC1918 · DOCKER · LINK-LOCAL)</span>
+          <button class="btn btn-sm btn-cyan" id="btnRefreshLan">Refresh LAN Snapshot</button>
+        </div>
+        <div class="pane-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Dir</th>
+                <th>Status</th>
+                <th>Process / Container</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th>Proto / Port</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="lanTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: BLOCKED & ALERTS -->
+    <section class="tab-pane" id="pane-blocked">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" id="blkFilterPills">
+          <button class="btn btn-sm btn-crimson" data-blk-mode="ALL_ALERTS">All Blocks &amp; Flags</button>
+          <button class="btn btn-sm" data-blk-mode="OUTBOUND">Outbound Blocks</button>
+          <button class="btn btn-sm" data-blk-mode="INBOUND_NONUS">Inbound + Non-US</button>
+          <button class="btn btn-sm" data-blk-mode="INBOUND">Inbound Only</button>
+          <button class="btn btn-sm" data-blk-mode="FLAGGED">Non-US Flags Only</button>
+        </div>
+        <div class="action-row">
+          <input type="text" id="blkSearch" class="input-inline" placeholder="Filter IP, port (e.g. 3389), domain, CC, process…" />
+          <label class="chk-inline"><input type="checkbox" id="blkDedup" checked /> Collapse Bursts</label>
+          <label class="chk-inline" title="Include historical SQLCipher records prior to your last Acknowledge"><input type="checkbox" id="blkShowHistory" /> Show Ack'd History</label>
+          <label class="chk-inline" title="Include muted traffic matching active Ignore rules"><input type="checkbox" id="blkShowIgnored" /> Show Ignored</label>
+          <span class="muted mono" id="blockedMeta">0 alerts</span>
+        </div>
+      </div>
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Category</th>
+              <th>Dir</th>
+              <th>Country</th>
+              <th>Process (PID)</th>
+              <th>Source</th>
+              <th>Destination</th>
+              <th>Domain / Note</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="blockedTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted">Click <b>Allow IP</b> or <b>Allow Domain</b> on any blocked/flagged tool (e.g. Obsidian, GNURadio) to add it permanently to the bypass &amp; allowlist</span>
+        <div class="action-row">
+          <button class="btn btn-sm" id="btnRefreshBlocked">Refresh</button>
+          <button class="btn btn-sm btn-emerald" id="btnAckTab">Acknowledge Queue</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3B: WHITELIST (BYPASS & ALLOWLIST MANAGER) -->
+    <section class="tab-pane" id="pane-whitelist">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" style="flex-wrap:wrap;gap:6px">
+          <input type="text" id="wlTargetInput" class="input-inline" style="min-width:270px" placeholder="IP, IP:Port, CIDR, Domain, or 'domain (via IP)'…" />
+          <input type="text" id="wlNoteInput" class="input-inline" style="min-width:210px" placeholder="Optional note (e.g. Kali Repo, NTP, DNS)…" />
+          <button class="btn btn-sm btn-emerald" id="btnWlAdd">+ Add to Whitelist</button>
+        </div>
+        <div class="action-row">
+          <select id="wlTypeFilter" class="select-sm">
+            <option value="ALL">Type: All Whitelisted</option>
+            <option value="DOMAIN">Domains Only</option>
+            <option value="IP">IPs / CIDRs Only</option>
+            <option value="TEMP">Temp 15m Rules</option>
+          </select>
+          <input type="text" id="wlSearch" class="input-inline input-sm" placeholder="Filter whitelist…" />
+          <button class="btn btn-sm" id="btnRefreshWhitelist">Refresh</button>
+        </div>
+      </div>
+      <div class="pane-scroll">
+        <table class="data-table" id="whitelistTable">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Whitelisted Target</th>
+              <th>Enforcement Scope &amp; Port</th>
+              <th>Added</th>
+              <th>Note / Source</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="whitelistTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted">Whitelisted IPs/CIDRs bypass kernel nftables GeoIP/DoH/custom blocks (@custom_allow); whitelisted domains bypass NFQUEUE DNS/SNI/HTTP &amp; Non-US flags. Drag headers or use ◀ ▶ to rearrange columns (saved across reboots).</span>
+        <span class="muted mono" id="whitelistMeta">0 entries</span>
+      </div>
+    </section>
+
+    <!-- TAB 3C: IGNORED TRAFFIC (ALERT SUPPRESSION WITH FULL FIREWALL & SQLCIPHER TRACKING) -->
+    <section class="tab-pane" id="pane-ignored">
+      <div class="scanner-strip blocked-filter-strip">
+        <div class="action-row" style="flex-wrap:wrap;gap:6px">
+          <select id="ignScopeSelect" class="select-sm" title="Matching granularity">
+            <option value="PROC_TARGET">Scope: Process + Target (Recommended)</option>
+            <option value="DOMAIN">Scope: Domain (All Processes)</option>
+            <option value="IP">Scope: IP / IP:Port (All Processes)</option>
+          </select>
+          <input type="text" id="ignProcInput" class="input-inline" style="min-width:145px" placeholder="Process (e.g. firefox-esr)…" />
+          <input type="text" id="ignTargetInput" class="input-inline" style="min-width:220px" placeholder="Domain, IP, or IP:Port…" />
+          <input type="text" id="ignNoteInput" class="input-inline" style="min-width:185px" placeholder="Optional note (e.g. Update check)…" />
+          <button class="btn btn-sm btn-amber" id="btnIgnAdd">+ Add Ignore Rule</button>
+        </div>
+        <div class="action-row">
+          <input type="text" id="ignSearch" class="input-inline input-sm" placeholder="Filter rules &amp; tracked events…" />
+          <label class="chk-inline"><input type="checkbox" id="ignDedup" checked /> Collapse Bursts</label>
+          <button class="btn btn-sm" id="btnRefreshIgnored">Refresh</button>
+        </div>
+      </div>
+
+      <div class="ignored-split-grid">
+        <div class="subcard subcard-flex ignored-rules-card">
+          <div class="subcard-hdr">
+            <span class="amber">ACTIVE IGNORE RULES (ALERTS MUTED · FIREWALL BLOCKS &amp; SQLCIPHER LOGGING STILL ACTIVE)</span>
+            <span class="muted mono" id="ignoredRulesMeta">0 rules</span>
+          </div>
+          <div class="pane-scroll">
+            <table class="data-table" id="ignoredRulesTable">
+              <thead>
+                <tr>
+                  <th>Scope</th>
+                  <th>Process</th>
+                  <th>Muted Target</th>
+                  <th>Port</th>
+                  <th>Firewall &amp; Audit Posture</th>
+                  <th>Tracked Hits</th>
+                  <th>Added</th>
+                  <th>Note</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ignoredRulesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="subcard subcard-flex ignored-events-card">
+          <div class="subcard-hdr">
+            <span class="cyan">TRACKED IGNORED TRAFFIC LOG (RECORDED IN SQLCIPHER AUDIT DB · HIDDEN FROM LIVE &amp; BLOCKED)</span>
+            <span class="muted mono" id="ignoredEventsMeta">0 tracked events</span>
+          </div>
+          <div class="pane-scroll">
+            <table class="data-table" id="ignoredEventsTable">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Enforced Verdict</th>
+                  <th>Category / Country</th>
+                  <th>Process (PID)</th>
+                  <th>Source</th>
+                  <th>Destination</th>
+                  <th>Domain / Note</th>
+                  <th>Matched Rule</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ignoredEventsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane-footer">
+        <span class="muted">Ignored traffic is <b>never</b> whitelisted in nftables — blocked connections remain blocked and signed in SQLCipher <code>events.db</code>, without triggering unread badges.</span>
+        <span class="muted mono" id="ignoredFooterMeta"> Enforcement: 100% Active </span>
+      </div>
+    </section>
+
+    <!-- TAB 4: BLUE TEAM LOG SCANNER -->
+    <section class="tab-pane" id="pane-scanner">
+      <div class="scanner-strip">
+        <input type="text" id="scSearch" class="input-inline" placeholder="Search IP, domain, cmdline, service…" />
+        <select id="scScope" class="select-sm">
+          <option value="ALL">Scope: All</option>
+          <option value="PUBLIC">Public</option>
+          <option value="LAN">Private LAN</option>
+        </select>
+        <select id="scVerdict" class="select-sm">
+          <option value="ALL">Verdict: All</option>
+          <option value="BLOCKED">BLOCKED</option>
+          <option value="FLAGGED">FLAGGED (Non-US)</option>
+          <option value="ALLOWED">ALLOWED</option>
+        </select>
+        <select id="scDirection" class="select-sm">
+          <option value="ALL">Dir: All</option>
+          <option value="OUTBOUND">OUTBOUND</option>
+          <option value="INBOUND">INBOUND</option>
+        </select>
+        <input type="text" id="scCountry" class="input-inline input-xs" placeholder="CC (US/CN)" />
+        <input type="text" id="scIp" class="input-inline input-sm" placeholder="IP / Prefix" />
+        <input type="text" id="scPort" class="input-inline input-xs" placeholder="Port" />
+        <input type="text" id="scDomain" class="input-inline input-sm" placeholder="Domain / Cert" />
+        <input type="text" id="scPid" class="input-inline input-xs" placeholder="PID" />
+        <select id="scWindow" class="select-sm">
+          <option value="0">All History</option>
+          <option value="900">Last 15m</option>
+          <option value="3600">Last 1h</option>
+          <option value="86400">Last 24h</option>
+          <option value="604800">Last 7d</option>
+        </select>
+        <!-- SECUREPC_LIVE_SCANNER_PATCH_V5 -->
+        <button class="btn btn-sm btn-emerald" id="btnRunScan">Scan SQLCipher DB</button>
+        <button class="btn btn-sm" id="btnClearScan" title="Clear all scanner search fields">Clear</button>
+        <button class="btn btn-sm btn-cyan" id="btnExportSigned">Export ML-DSA-87 CSV</button>
+      </div>
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Timestamp</th>
+              <th>Verdict</th>
+              <th>Scope / Dir</th>
+              <th>Country</th>
+              <th>Process (PID)</th>
+              <th>Source → Destination</th>
+              <th>Domain / Cert</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="scannerTbody"></tbody>
+        </table>
+      </div>
+      <div class="pane-footer">
+        <span class="muted mono" id="scannerMeta">Ready — SQLCipher AES-256 + HMAC-SHA512</span>
+        <span class="muted">Every export includes a detached FIPS-204 ML-DSA-87 + SHA-512 signature file</span>
+      </div>
+    </section>
+
+    <!-- TAB 5: REGION & FVEY POLICY + PQC VAULT -->
+    <section class="tab-pane" id="pane-policy">
+      <div class="policy-top-grid">
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="emerald">POST-QUANTUM CRYPTOGRAPHIC VAULT &amp; AUDIT CHAIN</span>
+            <div class="action-row">
+              <button class="btn btn-sm btn-emerald" id="btnVerifyChain">Verify ML-DSA-87 Chain</button>
+              <button class="btn btn-sm btn-orange" id="btnRekeyDb">Rotate DEK (Rekey)</button>
+            </div>
+          </div>
+          <div class="subcard-scroll" id="pqcStatusBox">Loading PQC vault telemetry…</div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="orange">ALLOWLISTS, BLOCKLISTS, 15-MIN TEMP RULES &amp; VIRUSTOTAL</span>
+          </div>
+          <div class="subcard-scroll">
+            <div class="inline-form">
+              <input type="text" id="polTarget" class="input-inline" placeholder="IP, CIDR, or domain (e.g. 1.2.3.4/32 or example.com)" />
+              <button class="btn btn-sm btn-crimson" id="btnPolBlock">Block</button>
+              <button class="btn btn-sm btn-emerald" id="btnPolAllow">Allow</button>
+              <button class="btn btn-sm btn-orange" id="btnPolTemp">Allow 15m</button>
+            </div>
+            <div class="inline-form mt-6">
+              <input type="password" id="vtKeyInput" class="input-inline" placeholder="Optional VirusTotal API key (PQC-encrypted, strictly on-demand)" />
+              <button class="btn btn-sm btn-cyan" id="btnSaveVtKey">Save Key</button>
+            </div>
+            <div id="policyListsBox" class="mt-8"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="subcard subcard-flex mt-8">
+        <div class="subcard-hdr">
+          <span class="orange">239-COUNTRY WORLDWIDE PERIMETER POLICY MATRIX (FVEY HIGHLIGHTED)</span>
+          <div class="action-row">
+            <input type="text" id="countrySearch" class="input-inline input-sm" placeholder="Search country or ISO…" />
+            <button class="btn btn-sm btn-orange" id="btnApplyCountries">Apply Extra Blocks</button>
+          </div>
+        </div>
+        <div class="pane-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Block</th>
+                <th>ISO</th>
+                <th>Country / Territory</th>
+                <th>Tier</th>
+                <th>IPv4 Spans</th>
+                <th>Current Policy</th>
+              </tr>
+            </thead>
+            <tbody id="countriesTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: FORENSICS 4-SUB-PAGE RED WORKSPACE (WINSECUREPC v2.0.5 1:1 PARITY) -->
+    <section class="tab-pane" id="pane-forensics">
+      <!-- ZERO-SHIFT 4-SUB-PAGE RED NAVIGATION BAR -->
+      <div class="subnav-bar subnav-crimson" role="tablist" aria-label="Forensics Sub-Pages">
+        <div class="subnav-tabs">
+          <button type="button" class="subtab-btn active" data-fsub="network" aria-selected="true">◈ Network Traffic Analysis</button>
+          <button type="button" class="subtab-btn" data-fsub="local" aria-selected="false">⛨ Local System Analysis <span class="tab-count tab-count-cyan" id="tabAccLiveCount">0</span></button>
+          <button type="button" class="subtab-btn" data-fsub="tracker" aria-selected="false">⇅ Data Tracker</button>
+          <button type="button" class="subtab-btn" data-fsub="heatmaps" aria-selected="false">▤ Forensic Heatmaps</button>
+        </div>
+        <div class="action-row" style="gap:5px;flex-wrap:wrap">
+          <span class="badge b-lan mono" id="fTzBadge">ZULU (UTC)</span>
+          <button type="button" class="btn btn-xs btn-cyan" data-ftf="all">All</button>
+          <button type="button" class="btn btn-xs" data-ftf="1h">1h</button>
+          <button type="button" class="btn btn-xs" data-ftf="24h">24h</button>
+          <button type="button" class="btn btn-xs" data-ftf="7d">7d</button>
+          <button type="button" class="btn btn-xs" data-ftf="30d">30d</button>
+          <button type="button" class="btn btn-xs" data-ftf="90d">90d</button>
+        </div>
+      </div>
+
+      <!-- SUB-PAGE 1: NETWORK TRAFFIC ANALYSIS (+ ALL BROWSERS & ACCOUNTS UNIFIED MAP) -->
+      <div class="subpage-pane active" id="fsub-network">
+        <div class="forensics-bar">
+          <span class="muted">Observed Process:</span>
+          <select id="observedProcSelect" class="select-sm select-wide">
+            <option value="__ALL_BROWSERS__">🌐 All Browsers &amp; Accounts (Unified QUIC/HTTPS Map)</option>
+          </select>
+          <input type="number" id="forensicsPidInput" class="input-inline input-xs" placeholder="PID…" min="1" />
+          <button class="btn btn-sm btn-emerald" id="btnRunForensics">Investigate</button>
+          <button type="button" class="btn btn-sm btn-cyan" id="btnAllBrowsersMap" title="View unified 6-tier lineage across Chrome, Firefox, Brave, Edge profiles, accounts &amp; QUIC UDP/443">🌐 All Browsers</button>
+          <button type="button" class="btn btn-sm" id="btnFgLlmAnalyze" title="Send selected process &amp; network lineage to Defensive Forensics LLM">🤖 LLM Analyze</button>
+          <div class="spacer"></div>
+          <div class="action-row" id="forensicResponseBtns"></div>
+        </div>
+
+        <!-- TOP FULL-WIDTH FLOW GRAPH CARD -->
+        <div class="subcard graph-panel" id="forensicsMapCard">
+          <div class="subcard-hdr" style="flex-wrap:wrap;gap:6px">
+            <span class="crimson">PROCESS EXECUTION, PACKAGE, BROWSER ACCOUNTS &amp; NETWORK FLOW GRAPH</span>
+            <div class="action-row" style="flex-wrap:wrap;gap:5px">
+              <label class="chk-inline"><input type="checkbox" data-leg="ancestry" checked /> Ancestry</label>
+              <label class="chk-inline"><input type="checkbox" data-leg="children" checked /> Children</label>
+              <label class="chk-inline"><input type="checkbox" data-leg="network" checked /> Network</label>
+              <label class="chk-inline"><input type="checkbox" data-leg="browser" checked /> Browser Tabs</label>
+              <span class="tab-sep"></span>
+              <button type="button" class="btn btn-xs" id="btnFgBoxSelect" title="Toggle rubber-band box selection (or hold Shift+Drag on canvas)">⬚ Select</button>
+              <span class="map-sel-bar hidden" id="fgSelBar">
+                <span class="badge b-flagged" id="fgSelCount">0 sel</span>
+                <button type="button" class="btn btn-xs btn-cyan" id="btnFgInspectSel" title="Inspect selected node details">Inspect</button>
+                <button type="button" class="btn btn-xs" id="btnFgAlignRow" title="Align selected cards into a horizontal row">Align Row</button>
+                <button type="button" class="btn btn-xs" id="btnFgAlignCol" title="Align selected cards into a vertical column">Align Col</button>
+                <button type="button" class="btn btn-xs" id="btnFgCollapseSel" title="Collapse/expand selected cards">Collapse</button>
+                <button type="button" class="btn btn-xs" id="btnFgClearSel" title="Clear card selection">✕</button>
+              </span>
+              <button type="button" class="btn btn-xs" id="btnCollapseAll" title="Collapse all downstream branches">Collapse</button>
+              <button type="button" class="btn btn-xs" id="btnExpandAll" title="Expand all collapsed branches">Expand</button>
+              <button type="button" class="btn btn-xs" id="btnResetLayout" title="Reset dragged card positions">Reset</button>
+              <span class="tab-sep"></span>
+              <button type="button" class="btn btn-xs btn-cyan" id="btnZoomFit" title="Auto-size &amp; center all cards to fit display screen">Fit</button>
+              <button type="button" class="btn btn-xs" id="btnZoomOut" title="Zoom out">−</button>
+              <button type="button" class="btn btn-xs" id="btnZoom100" title="Reset zoom to 100%"><span class="mono" id="zoomPct">100%</span></button>
+              <button type="button" class="btn btn-xs" id="btnZoomIn" title="Zoom in">+</button>
+              <button type="button" class="btn btn-xs" id="btnSaveSvg">SVG</button>
+              <button type="button" class="btn btn-xs btn-amber" id="btnFgScreenshot" title="Capture &amp; auto-save PNG screenshot to your selected local folder">📷 Screenshot</button>
+              <button type="button" class="btn btn-xs btn-emerald" id="btnFgPopout" title="Pop out map into a separate resizable full-screen window">⧉ Full Screen</button>
+            </div>
+          </div>
+          <div class="graph-stage" id="flowGraphStage">
+            <div class="empty-state">Select a process or click <b>🌐 All Browsers</b> above to build its interactive execution, browser account &amp; network flow graph.</div>
+          </div>
+          <div class="graph-legend">
+            <span><i class="dot dot-orange"></i> Source / Parent</span>
+            <span><i class="dot dot-crimson"></i> Investigated Process / Blocked</span>
+            <span><i class="dot dot-emerald"></i> Allowed / Verified</span>
+            <span><i class="dot dot-cyan"></i> Private LAN / Browser Profile</span>
+            <span><i class="dot dot-amber"></i> Ad Subframe / Warning</span>
+            <span class="spacer"></span>
+            <span class="muted" id="graphNodeMeta">Click or Shift+Drag to select cards · Drag to move · Right-click or double-click for actions</span>
+          </div>
+        </div>
+
+        <!-- BOTTOM FORENSICS DOSSIER CARDS -->
+        <div class="forensics-bottom-grid mt-8">
+          <div class="subcard">
+            <div class="subcard-hdr"><span class="amber">PROCESS LINEAGE &amp; EXECUTABLE IDENTITY</span></div>
+            <div class="subcard-scroll" id="fCardIdentity"><div class="muted">No process selected.</div></div>
+          </div>
+          <div class="subcard">
+            <div class="subcard-hdr"><span class="cyan">PACKAGE INTEGRITY, CONTAINER &amp; THREAT HEURISTICS</span></div>
+            <div class="subcard-scroll" id="fCardIntegrity"><div class="muted">No process selected.</div></div>
+          </div>
+          <div class="subcard">
+            <div class="subcard-hdr"><span class="emerald">OPEN SOCKETS, BROWSER TABS &amp; RECENT FLOWS</span></div>
+            <div class="subcard-scroll" id="fCardNetwork"><div class="muted">No process selected.</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-PAGE 2: LOCAL SYSTEM ANALYSIS (BETWEEN NETWORK TRAFFIC ANALYSIS & DATA TRACKER) -->
+      <div class="subpage-pane access-pane-full" id="fsub-local">
+        <div id="pane-access" style="display:flex;flex-direction:column;flex:1 1 auto;min-height:0">
+          <div class="scanner-strip blocked-filter-strip access-ctrl-bar">
+            <div class="action-row" style="flex-wrap:wrap;gap:5px">
+              <div class="action-row" id="accPresetPills" style="gap:4px">
+                <button type="button" class="btn btn-xs" data-acc-range="today">Today</button>
+                <button type="button" class="btn btn-xs" data-acc-range="24h">24h</button>
+                <button type="button" class="btn btn-xs" data-acc-range="7d">7d</button>
+                <button type="button" class="btn btn-xs btn-cyan" data-acc-range="30d">30d</button>
+                <button type="button" class="btn btn-xs" data-acc-range="90d">90d</button>
+              </div>
+              <span class="muted mono" style="font-size:11px;margin-left:4px">From:</span>
+              <input type="datetime-local" id="accFromDt" class="input-inline input-dt" />
+              <span class="muted mono" style="font-size:11px">To:</span>
+              <input type="datetime-local" id="accToDt" class="input-inline input-dt" />
+              <button type="button" class="btn btn-xs btn-emerald" id="btnAccApplyDt">Apply</button>
+            </div>
+
+            <div class="action-row" style="flex-wrap:wrap;gap:6px">
+              <select id="accIpFilter" class="select-sm" title="Filter by Source IP or Console">
+                <option value="ALL">Source: All IPs &amp; Console</option>
+              </select>
+              <select id="accUserFilter" class="select-sm" title="Filter by OS Account">
+                <option value="ALL">Account: All Users</option>
+              </select>
+              <select id="accVecFilter" class="select-sm" title="Filter by Entry Vector">
+                <option value="ALL">Vector: All Access</option>
+                <option value="SSH">SSH (TCP/22)</option>
+                <option value="XRDP">XRDP (TCP/3389)</option>
+                <option value="CONSOLE">Physical / BMC Console</option>
+                <option value="PRIV">Privilege Switch (su / sudo)</option>
+                <option value="FAILED">Failed / Pre-Auth Only</option>
+              </select>
+              <button type="button" class="btn btn-xs" id="btnAccClearFilters">Reset Filter</button>
+              <label class="chk-inline"><input type="checkbox" id="accLiveToggle" checked /> Live</label>
+              <button type="button" class="btn btn-xs btn-cyan" id="btnAccSyncNow">↻ Sync</button>
+            </div>
+          </div>
+
+          <div class="access-kpi-row">
+            <div class="priv-pill"><span class="pill-lbl">LIVE SESSIONS NOW</span><b class="emerald mono" id="accKpiLive">0</b></div>
+            <div class="priv-pill"><span class="pill-lbl">AUTHENTICATED LOGINS</span><b class="cyan mono" id="accKpiTotal">0</b></div>
+            <div class="priv-pill"><span class="pill-lbl">OPENSSH (TCP/22)</span><b class="cyan mono" id="accKpiSsh">0</b></div>
+            <div class="priv-pill"><span class="pill-lbl">XRDP DESKTOP (3389)</span><b class="emerald mono" id="accKpiXrdp">0</b></div>
+            <div class="priv-pill"><span class="pill-lbl">SU / SUDO ESCALATIONS</span><b class="amber mono" id="accKpiPriv">0</b></div>
+            <div class="priv-pill"><span class="pill-lbl">FAILED / PRE-AUTH</span><b class="crimson mono" id="accKpiFail">0</b></div>
+            <div class="priv-pill access-engine-pill">
+              <span class="pill-lbl">ISOLATED MICRO-ENGINES (0 NET)</span>
+              <span class="emerald mono" id="accEngineMeta" style="font-size:11px;font-weight:700">Sidecar Ready · Nice 15</span>
+            </div>
+          </div>
+
+          <div class="access-split-workspace" id="accSplitWorkspace">
+            <div class="subcard access-topo-card" id="accessMapCard">
+              <div class="subcard-hdr access-topo-hdr">
+                <div class="action-row" style="gap:7px;flex-wrap:wrap">
+                  <span class="cyan">LOCAL SYSTEM ACCESS &amp; PRIVILEGE FLOW MAP</span>
+                  <div class="acc-view-Seg" id="accLayoutGroup" role="group">
+                    <button type="button" class="btn btn-xs btn-cyan" data-acc-layout="flow">⇄ Tiered Flow</button>
+                    <button type="button" class="btn btn-xs" data-acc-layout="waterfall">⇣ Waterfall</button>
+                    <button type="button" class="btn btn-xs" data-acc-layout="radial">◎ Host Core Orbit</button>
+                  </div>
+                  <span class="map-sel-bar hidden" id="accSelBar">
+                    <span class="badge b-flagged" id="accSelCount">0 sel</span>
+                    <button type="button" class="btn btn-xs btn-cyan" id="btnAccIsolateSel">Isolate</button>
+                    <button type="button" class="btn btn-xs" id="btnAccAlignRow">Align Row</button>
+                    <button type="button" class="btn btn-xs" id="btnAccAlignCol">Align Col</button>
+                    <button type="button" class="btn btn-xs" id="btnAccFoldSel">Collapse</button>
+                    <button type="button" class="btn btn-xs" id="btnAccClearSel">✕</button>
+                  </span>
+                </div>
+                <div class="action-row" style="gap:4px;flex-wrap:wrap">
+                  <span class="muted mono" id="accActiveDrillTag" style="font-size:10px">Wheel zooms · Drag moves</span>
+                  <button type="button" class="btn btn-xs" id="btnAccBoxSelect">⬚ Select</button>
+                  <button type="button" class="btn btn-xs" id="btnAccFoldFailed">Fold Failed</button>
+                  <button type="button" class="btn btn-xs" id="btnAccCollapseAll">Collapse</button>
+                  <button type="button" class="btn btn-xs" id="btnAccExpandAll">Expand</button>
+                  <button type="button" class="btn btn-xs" id="btnAccResetLayout">Reset</button>
+                  <button type="button" class="btn btn-xs btn-emerald" id="btnAccFit">Fit</button>
+                  <button type="button" class="btn btn-xs" id="btnAccZoomOut">−</button>
+                  <button type="button" class="btn btn-xs" id="btnAccZoom100">100%</button>
+                  <button type="button" class="btn btn-xs" id="btnAccZoomIn">+</button>
+                  <button type="button" class="btn btn-xs" id="btnAccExportSvg">SVG</button>
+                  <button type="button" class="btn btn-xs btn-amber" id="btnAccScreenshot" title="Capture &amp; auto-save PNG screenshot to your selected local folder">📷 Screenshot</button>
+                  <button type="button" class="btn btn-xs btn-emerald" id="btnAccPopout">⧉ Full Screen</button>
+                  <button type="button" class="btn btn-xs" id="btnAccToggleDock">⇥ Graphs</button>
+                </div>
+              </div>
+              <div class="access-topo-stage" id="accTopoStage">
+                <div class="empty-state">Loading Local System Access Topology &amp; Privilege Flow Graph…</div>
+              </div>
+              <div class="graph-legend access-map-legend">
+                <span class="acc-key-lbl">MAP KEY:</span>
+                <span><i class="dot dot-emerald"></i> Live / XRDP (3389)</span>
+                <span><i class="dot dot-cyan"></i> OpenSSH (22)</span>
+                <span><i class="dot" style="background:#a78bfa"></i> Physical / BMC</span>
+                <span><i class="dot dot-amber"></i> su Switch</span>
+                <span><i class="dot" style="background:#fb7185"></i> sudo Root</span>
+                <span><i class="dot" style="background:#ef4444"></i> Failed / Probe</span>
+                <span class="spacer"></span>
+                <span class="muted mono" id="accTopoMeta" style="font-size:10px"></span>
+                <span class="muted" id="accLiveSessionsSummary">0 active sessions</span>
+              </div>
+            </div>
+
+            <div class="access-split-resizer" id="accSplitResizer" title="Drag left or right to resize Graph Panel"></div>
+
+            <aside class="access-side-dock" id="accSideDock">
+              <div class="access-dock-hdr">
+                <div class="acc-view-Seg" id="accDockModeGroup" role="group">
+                  <button type="button" class="btn btn-xs btn-cyan" data-dock-view="all">All (Scroll)</button>
+                  <button type="button" class="btn btn-xs" data-dock-view="timeline">Timeline</button>
+                  <button type="button" class="btn btn-xs" data-dock-view="ips">Source IPs</button>
+                  <button type="button" class="btn btn-xs" data-dock-view="accounts">Accounts</button>
+                  <button type="button" class="btn btn-xs" data-dock-view="ledger">Ledger</button>
+                </div>
+              </div>
+              <div class="access-dock-scroll" id="accDockScroll">
+                <div class="subcard access-dock-card" data-dock-card="timeline">
+                  <div class="subcard-hdr"><span class="cyan" id="accTimelineTitle">AUTHENTICATION &amp; SESSION TIMELINE</span><span class="muted mono" style="font-size:9.8px">Click day → 24h</span></div>
+                  <div class="acc-chart-key"><span><i class="acc-sw acc-seg-ssh"></i>SSH (22)</span><span><i class="acc-sw acc-seg-xrdp"></i>XRDP (3389)</span><span><i class="acc-sw acc-seg-con"></i>Console</span><span><i class="acc-sw acc-seg-su"></i>su / sudo</span><span><i class="acc-sw acc-seg-fail"></i>Failed</span></div>
+                  <div class="access-chart-body access-timeline-body" id="accTimelineChart"></div>
+                </div>
+                <div class="subcard access-dock-card" data-dock-card="ips">
+                  <div class="subcard-hdr"><span class="emerald">SOURCE IP &amp; CONSOLE ATTRIBUTION</span><span class="muted mono" style="font-size:10px" id="accIpCountMeta">0 sources</span></div>
+                  <div class="access-chart-body access-bars-scroll" id="accIpChart"></div>
+                </div>
+                <div class="subcard access-dock-card" data-dock-card="accounts">
+                  <div class="subcard-hdr"><span class="amber">OS ACCOUNT &amp; PRIVILEGE BREAKDOWN</span><span class="muted mono" style="font-size:10px" id="accUserCountMeta">0 accounts</span></div>
+                  <div class="access-chart-body access-bars-scroll" id="accAccountChart"></div>
+                </div>
+                <div class="subcard access-dock-card access-ledger-card" data-dock-card="ledger">
+                  <div class="subcard-hdr" style="flex-wrap:wrap;gap:5px">
+                    <div class="action-row" style="gap:4px">
+                      <button type="button" class="btn btn-xs btn-cyan" id="btnAccViewIpSum">IP Summary</button>
+                      <button type="button" class="btn btn-xs" id="btnAccViewEvents">Event Ledger</button>
+                    </div>
+                    <div class="action-row" style="gap:5px">
+                      <input type="text" id="accTableSearch" class="input-inline input-sm" placeholder="Filter rows…" />
+                      <span class="muted mono" id="accTableMeta" style="font-size:10px">0 rows</span>
+                    </div>
+                  </div>
+                  <div class="pane-scroll" id="accIpSummaryWrap">
+                    <table class="data-table" id="accessIpSummaryTable">
+                      <thead><tr><th>Source IP / Console</th><th>Host / Category</th><th>Live Status</th><th>Services Accessed</th><th>Authenticated Accounts</th><th>Failed / Pre-Auth</th><th>First Seen</th><th>Last Seen</th></tr></thead>
+                      <tbody id="accessIpSummaryTbody"></tbody>
+                    </table>
+                  </div>
+                  <div class="pane-scroll hidden" id="accEventsWrap">
+                    <table class="data-table" id="accessEventsTable">
+                      <thead><tr><th>Timestamp</th><th>Status</th><th>Entry Vector</th><th>Source IP / Console</th><th>Account / Privilege Flow</th><th>TTY / Port</th><th>Forensic Detail</th></tr></thead>
+                      <tbody id="accessEventsTbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-PAGE 3: DATA TRACKER (DEDUPLICATED COLUMNS · DRAG RESIZE · DOUBLE-CLICK AUTO-SIZE) -->
+      <div class="subpage-pane" id="fsub-tracker">
+        <div class="heatmap-toolbar">
+          <div class="action-row" style="gap:8px;flex-wrap:wrap">
+            <span class="cyan" style="font-weight:700">PER-SOCKET &amp; HISTORICAL DATA TRACKER</span>
+            <span class="muted mono" id="dtTotalsBadge">Down: 0 MB · Up: 0 MB · Total: 0 MB</span>
+          </div>
+          <div class="action-row" style="gap:6px;flex-wrap:wrap">
+            <input type="text" id="dtSearchInput" class="input-inline input-sm" placeholder="Filter process, domain, IP, city, MAC…" />
+            <button type="button" class="btn btn-xs btn-cyan" id="btnRefreshTracker">↻ Refresh</button>
+            <button type="button" class="btn btn-xs btn-amber" id="btnTrackerScreenshot" title="Save Data Tracker view as PNG to your chosen folder">📷 Screenshot</button>
+          </div>
+        </div>
+        <div class="pane-scroll" id="dataTrackerCard">
+          <table class="data-table resizable-table" id="dataTrackerTable">
+            <thead>
+              <tr>
+                <th style="width:138px">Date &amp; Time</th>
+                <th style="width:132px">Interface</th>
+                <th style="width:70px">Dir</th>
+                <th style="width:150px">Process / Service</th>
+                <th style="width:82px">Port/Proto</th>
+                <th style="width:175px">Site / Domain</th>
+                <th style="width:124px">Remote IP</th>
+                <th style="width:160px">City / Region (CC)</th>
+                <th style="width:130px">Peer / GW MAC</th>
+                <th class="num-col" style="width:88px">Down (↓)</th>
+                <th class="num-col" style="width:84px">Up (↑)</th>
+                <th class="num-col" style="width:92px">Total</th>
+                <th class="num-col" style="width:92px">Speed</th>
+                <th style="width:86px">Verdict</th>
+              </tr>
+            </thead>
+            <tbody id="dataTrackerTbody"></tbody>
+          </table>
+        </div>
+        <div class="pane-footer">
+          <span class="muted">Drag any column divider to resize manually · <b>Double-click any column divider</b> to auto-fit width · Right-click any row to inspect full process flow.</span>
+          <span class="muted mono" id="dtRowMeta">0 tracked flows</span>
+        </div>
+      </div>
+
+      <!-- SUB-PAGE 4: FORENSIC HEATMAPS (4 MODES · COUNTRY/STATE/CITY ZOOM · RIGHT-CLICK PIVOTS · SCREENSHOT) -->
+      <div class="subpage-pane" id="fsub-heatmaps">
+        <div class="heatmap-toolbar">
+          <div class="action-row" id="hmModeBtns" style="gap:5px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-cyan" data-hm-mode="world">🌍 World Country Callouts</button>
+            <button type="button" class="btn btn-sm" data-hm-mode="calendar">📅 Calendar &amp; Hourly Usage</button>
+            <button type="button" class="btn btn-sm" data-hm-mode="actors">⚙ Services &amp; Processes</button>
+            <button type="button" class="btn btn-sm" data-hm-mode="exposure">🛡 Blue-Team Exposure Matrix</button>
+          </div>
+          <div class="action-row" style="gap:7px;flex-wrap:wrap">
+            <span class="badge b-flagged hidden" id="hmActorFilterBadge">Filtered: <b id="hmActorFilterLbl"></b> <button type="button" id="btnClearHmActor" style="background:none;border:none;color:inherit;cursor:pointer">✕</button></span>
+            <span id="hmActorsChkWrap" class="hidden" style="display:inline-flex;gap:8px">
+              <label class="chk-inline"><input type="checkbox" id="hmChkServices" checked /> Services</label>
+              <label class="chk-inline"><input type="checkbox" id="hmChkProcesses" checked /> Processes</label>
+            </span>
+            <button type="button" class="btn btn-xs" id="btnWorldResetZoom" title="Reset World Map zoom to global view">↺ World View</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnRefreshHeatmaps">↻ Refresh</button>
+            <button type="button" class="btn btn-xs btn-amber" id="btnHeatmapScreenshot" title="Save active Heatmap display as PNG to your chosen local folder">📷 Screenshot</button>
+            <button type="button" class="btn btn-xs btn-emerald" id="btnHeatmapPopout" title="Open Heatmap in full-screen view">⧉ Full Screen</button>
+          </div>
+        </div>
+
+        <div class="heatmap-stage-card" id="heatmapStageCard">
+          <div class="subcard-hdr">
+            <span class="cyan" id="hmStageTitle">WORLD COUNTRY, STATE/PREFECTURE &amp; CITY CALLOUT HEATMAP (241 COUNTRIES · 4,588 STATES · 3.39M CITY RANGES)</span>
+            <span class="muted mono" id="hmStageHint">Click any country or scroll wheel to zoom into states &amp; city IP/domain pins · Right-click to inspect process flow</span>
+          </div>
+          <div class="heatmap-canvas-wrap" id="heatmapCanvasWrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6C: MULTI-AGENT DEFENSIVE FORENSICS LLM WORKSPACE (VISIBLE WHEN ACTIVATE LLM = ON) -->
+    <section class="tab-pane" id="pane-llm">
+      <div class="subnav-bar subnav-cyan" role="tablist" aria-label="Defensive LLM Sub-Pages">
+        <div class="subnav-tabs">
+          <button type="button" class="subtab-btn active" data-lsub="director">◈ Director &amp; Sub-Agents</button>
+          <button type="button" class="subtab-btn" data-lsub="decisions">⛨ Traffic &amp; Threat Decisions</button>
+          <button type="button" class="subtab-btn" data-lsub="map">🗺 Forensic Discovery Map</button>
+        </div>
+        <div class="action-row" style="gap:6px">
+          <span class="badge b-lan mono" id="llmStatusPill">STOPPED</span>
+          <button type="button" class="btn btn-xs btn-emerald" id="btnLlmRunSweepNow">▶ Run Correlated Sweep Now</button>
+        </div>
+      </div>
+
+      <div class="subpage-pane active" id="lsub-director" style="overflow:auto">
+        <div class="forensics-bar" style="margin-bottom:10px">
+          <span class="cyan" style="font-weight:700">Ask Forensics Director:</span>
+          <input type="text" id="llmTargetFocusInput" class="input-inline" style="min-width:190px" placeholder="Target PID, service, IP, or domain…" />
+          <input type="text" id="llmQuestionInput" class="input-inline" style="flex:1;min-width:240px" placeholder="Ask defensive triage question or request discovery map…" />
+          <button type="button" class="btn btn-sm btn-cyan" id="btnLlmAskTarget">Analyze Target &amp; Build Map</button>
+        </div>
+
+        <div class="agent-cards-grid" id="llmAgentCardsGrid"></div>
+
+        <div class="subcard" style="margin-bottom:10px">
+          <div class="subcard-hdr">
+            <span class="emerald">EXECUTIVE FORENSICS DIRECTOR BRIEFING</span>
+            <span class="muted mono" id="llmLastSweepLbl">No sweep run yet</span>
+          </div>
+          <div style="padding:11px 14px;line-height:1.55;color:var(--text-primary)" id="llmDirectorBriefingBox">
+            Toggle <b>Activate LLM</b> on in Settings → LLM Engine &amp; Local GGUF to start automated or on-demand multi-agent triage.
+          </div>
+        </div>
+
+        <div class="subcard subcard-flex">
+          <div class="subcard-hdr">
+            <span class="cyan">DETERMINISTIC LINUX BINARY PACKAGE MANIFEST, ELF HEADER &amp; LOADED .SO AUDIT</span>
+            <span class="muted mono">dpkg / rpm / pacman digests · zero LLM required</span>
+          </div>
+          <div class="pane-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>PID</th>
+                  <th>Executable Path</th>
+                  <th>OS Package</th>
+                  <th>Installed (UTC)</th>
+                  <th>Suspicious .so</th>
+                  <th>SHA-256 Digest</th>
+                  <th>Integrity Verdict</th>
+                  <th>VirusTotal</th>
+                </tr>
+              </thead>
+              <tbody id="llmBinaryAuditTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="subpage-pane" id="lsub-decisions">
+        <div class="heatmap-toolbar">
+          <div class="action-row" id="llmDecFilterBtns" style="gap:5px">
+            <button type="button" class="btn btn-xs btn-cyan" data-ldec="ALL">All Decisions</button>
+            <button type="button" class="btn btn-xs" data-ldec="BLOCKED">Blocked / Stopped</button>
+            <button type="button" class="btn btn-xs" data-ldec="FLAGGED">Suspicious Alerts</button>
+            <button type="button" class="btn btn-xs" data-ldec="ALLOWED">Operator Allowed</button>
+          </div>
+          <label class="chk-inline"><input type="checkbox" id="llmShowIgnoredDec" /> Show Ignored Notifications</label>
+        </div>
+        <div class="pane-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Severity</th>
+                <th>Containment Verb</th>
+                <th>Target (IP / Domain / Unit / PID)</th>
+                <th>Current State</th>
+                <th>Forensic Rationale</th>
+                <th>Operator Override</th>
+              </tr>
+            </thead>
+            <tbody id="llmDecisionsTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="subpage-pane" id="lsub-map">
+        <div class="heatmap-stage-card" id="llmDiscoveryMapCard">
+          <div class="subcard-hdr">
+            <span class="cyan" id="llmDiscoveryMapTitle">FORENSIC DISCOVERY &amp; CONTAINMENT REPORT MAP</span>
+            <div class="action-row" style="gap:6px">
+              <button type="button" class="btn btn-xs btn-amber" id="btnLlmMapScreenshot">📷 Screenshot</button>
+              <button type="button" class="btn btn-xs btn-emerald" id="btnLlmExportReport">📄 Export Report (.docx/.html)</button>
+            </div>
+          </div>
+          <div class="heatmap-canvas-wrap" id="llmDiscoveryMapWrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: PRIVESC, SUID & USERSPACE ROOT AUDIT -->
+    <section class="tab-pane" id="pane-privesc">
+      <div class="privesc-summary-strip" id="privescSummaryStrip">
+        <div class="priv-pill"><span class="pill-lbl">CRITICAL LPE</span><b class="crimson mono" id="pCrit">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">HIGH RISK</span><b class="orange mono" id="pHigh">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">MEDIUM REVIEW</span><b class="amber mono" id="pMed">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">SUID / SGID</span><b class="cyan mono" id="pSuid">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">CAPABILITIES</span><b class="cyan mono" id="pCap">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">USERSPACE ROOT</span><b class="crimson mono" id="pUserRoot">0</b></div>
+        <div class="priv-pill"><span class="pill-lbl">SUDOERS RULES</span><b class="amber mono" id="pSudo">0</b></div>
+      </div>
+
+      <div class="scanner-strip mt-6">
+        <input type="text" id="peSearch" class="input-inline" placeholder="Filter path, binary, package, sudoers rule…" />
+        <select id="peSev" class="select-sm">
+          <option value="ACTIONABLE">Severity: Critical / High / Medium</option>
+          <option value="ALL">Severity: All (incl. Baseline Info)</option>
+          <option value="critical">Critical Only</option>
+          <option value="high">High Only</option>
+          <option value="medium">Medium Only</option>
+          <option value="info">Baseline Info Only</option>
+        </select>
+        <select id="peCat" class="select-sm">
+          <option value="ALL">Category: All</option>
+          <option value="SUID/SGID">SUID / SGID Binaries</option>
+          <option value="CAPABILITY">Linux File Capabilities</option>
+          <option value="USERSPACE-ROOT">Userspace Root Executables</option>
+          <option value="WRITABLE-PATH-EXEC">Writable PATH Executables</option>
+          <option value="ROOT-SERVICE-TARGET">Root Service Targets</option>
+          <option value="SUDOERS">Sudoers Rules</option>
+          <option value="LD-PRELOAD">LD_PRELOAD Hooks</option>
+        </select>
+        <button class="btn btn-sm btn-emerald" id="btnRunPrivesc">Run Full SUID &amp; PrivEsc Scan</button>
+        <button class="btn btn-sm btn-cyan" id="btnExportPrivesc">Export ML-DSA-87 Signed Report</button>
+        <div class="spacer"></div>
+        <span class="muted mono" id="peMeta">Click Scan to audit SUID/SGID, capabilities, userspace root files &amp; sudoers</span>
+      </div>
+
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Category</th>
+              <th>Bits / Tag</th>
+              <th>Owner</th>
+              <th>Mode</th>
+              <th>Package</th>
+              <th>File Path / Sudoers Line</th>
+              <th>Privilege Escalation Risk &amp; Explanation</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="privescTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 8: SELF-AWARE HARDENING, PERSISTENCE HUNTER & SYSTEM TWIN -->
+    <section class="tab-pane" id="pane-hardening">
+      <div class="harden-top-grid">
+        <div class="subcard">
+          <div class="subcard-hdr">
+            <span class="emerald">SELF-AWARE HARDENING POSTURE &amp; CNSA 2.0 CRYPTO</span>
+            <span class="badge b-allowed" id="hPqcTierBadge">CNSA-2.0-FULL-DUAL</span>
+          </div>
+          <div class="harden-hero-body">
+            <div class="harden-score-box">
+              <div class="harden-score-num emerald" id="hScoreNum">--</div>
+              <div class="harden-score-sub" id="hScoreGrade">Grade -- · Scanning</div>
+            </div>
+            <div class="harden-kpis">
+              <div class="h-mini"><span class="muted">Pass</span><b class="emerald" id="hPass">0</b></div>
+              <div class="h-mini"><span class="muted">Warn</span><b class="amber" id="hWarn">0</b></div>
+              <div class="h-mini"><span class="muted">Fail</span><b class="crimson" id="hFail">0</b></div>
+              <div class="h-mini"><span class="muted">Guarded</span><b class="cyan" id="hConflict">0</b></div>
+              <div class="h-mini"><span class="muted">Fixable</span><b class="emerald" id="hFixable">0</b></div>
+              <div class="h-mini"><span class="muted">Healed</span><b class="cyan" id="hHealed">0</b></div>
+            </div>
+          </div>
+          <div class="harden-actions">
+            <select id="hProfile" class="select-sm" title="Hardening Profile">
+              <option value="auto">Profile: Auto-Detect</option>
+              <option value="workstation">Profile: Workstation (GUI Safe)</option>
+              <option value="server">Profile: Server (Headless)</option>
+              <option value="strict">Profile: Strict</option>
+              <option value="audit-only">Profile: Audit-Only (Read-Only)</option>
+            </select>
+            <button class="btn btn-sm btn-cyan" id="btnHardenScan">Rescan</button>
+            <button class="btn btn-sm btn-emerald" id="btnHardenApplyTierA">Apply Safe Tier-A Bundle</button>
+            <button class="btn btn-sm btn-cyan" id="btnHardenHeal">Run Self-Heal Now</button>
+            <button class="btn btn-sm btn-orange" id="btnHardenRollback">Rollback Last</button>
+            <button class="btn btn-sm" id="btnHardenExport">Export Dual-PQC Report</button>
+          </div>
+        </div>
+
+        <div class="subcard subcard-cyan">
+          <div class="subcard-hdr">
+            <span class="cyan">CONTINUOUS SYSTEM TWIN · WORKLOAD GUARDRAILS &amp; DRIFT</span>
+            <span class="badge b-lan" id="hDriftBadge">TWIN SYNCED</span>
+          </div>
+          <div class="subcard-scroll" id="hTwinBox">
+            <div class="muted">Loading live hardware, kernel, LSM, and workload self-awareness…</div>
+          </div>
+          <div class="harden-actions">
+            <button class="btn btn-sm" id="btnHardenHistory">Drift, Self-Heal &amp; Rollback Log</button>
+            <button class="btn btn-sm btn-emerald" id="btnHardenBaseline">Accept Current Baseline</button>
+            <div class="spacer"></div>
+            <span class="muted mono" id="hMeta">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="scanner-strip mt-8">
+        <input type="text" id="hSearch" class="input-inline" placeholder="Search check ID, sysctl key, persistence path…" />
+        <select id="hStatusFilter" class="select-sm">
+          <option value="ACTIONABLE">Show: Fail, Warn &amp; Guarded</option>
+          <option value="ALL">Show: All Checks</option>
+          <option value="FAIL">Fail Only</option>
+          <option value="WARN">Warn Only</option>
+          <option value="PASS">Pass Only</option>
+          <option value="SKIPPED_CONFLICT">Workload-Guarded Only</option>
+        </select>
+        <select id="hDomainFilter" class="select-sm">
+          <option value="ALL">Domain: All</option>
+          <option value="Kernel & Memory">Kernel &amp; Memory</option>
+          <option value="Network Stack">Network Stack</option>
+          <option value="Persistence Hunter">Persistence Hunter</option>
+          <option value="Identity & SSH">Identity &amp; SSH</option>
+          <option value="MAC & Boot">MAC &amp; Boot</option>
+          <option value="Crypto & Integrity">Crypto &amp; Integrity</option>
+        </select>
+        <div class="spacer"></div>
+        <span class="muted">Tier A = Safe Auto-Heal · Tier B = Workload-Guarded · Tier C = Advisory Only (Never Auto-Mutated)</span>
+      </div>
+
+      <div class="pane-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Tier</th>
+              <th>Status</th>
+              <th>Domain</th>
+              <th>Control &amp; Self-Aware Analysis</th>
+              <th>Current</th>
+              <th>Recommended</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="hardenTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 9: SETTINGS (3 SUB-PAGES: DISPLAY & LOGS · LLM ENGINE & LOCAL GGUF · EMERGENCY ALERTS, DISCORD & OS LOGS) -->
+    <section class="tab-pane about-pane-scroll about-v6 settings-pane" id="pane-settings">
+      <div class="subnav-bar subnav-emerald" role="tablist" aria-label="Settings Sub-Pages">
+        <div class="subnav-tabs">
+          <button type="button" class="subtab-btn active" data-ssub="display">⚙ Display &amp; Software Logs</button>
+          <button type="button" class="subtab-btn" data-ssub="llm">◈ LLM Engine &amp; Local GGUF</button>
+          <button type="button" class="subtab-btn" data-ssub="comms">🚨 Emergency Alerts, Discord Bot &amp; OS Logs</button>
+        </div>
+        <div class="action-row" style="gap:8px">
+          <span class="muted">Font Scale (1:1):</span>
+          <button type="button" class="btn btn-xs" id="btnFontDec">A−</button>
+          <span class="mono emerald" id="lblFontPx">12.5px</span>
+          <button type="button" class="btn btn-xs" id="btnFontInc">A+</button>
+          <label class="chk-inline"><input type="checkbox" id="chkUseUtc" checked /> Zulu (UTC)</label>
+        </div>
+      </div>
+
+      <!-- SETTINGS SUB-PAGE 1: DISPLAY & SOFTWARE LOGS -->
+      <div class="subpage-pane active" id="ssub-display">
+      <div class="about-section-v6 settings-logs-section">
+        <div class="about-sec-bar">
+          <div>
+            <span class="about-sec-title">SECUREPC SOFTWARE LOGS &amp; RETENTION POLICY</span>
+            <span class="muted" style="font-size:10.5px;margin-left:8px">Internal logs generated by SecurePC (including LLM/Discord/SMTP/IPC connection &amp; error diagnostics)</span>
+          </div>
+          <span class="badge b-allowed" id="abtLogPolBadge">MAX 50 MB · 90-DAY ROLLOVER</span>
+        </div>
+
+        <div class="about-logpol-bar">
+          <div class="action-row" style="flex-wrap:wrap;gap:8px">
+            <label class="abt-pol-field">
+              <span>Max File Size</span>
+              <select id="abtPolMaxMb" class="select-sm">
+                <option value="10">10 MB</option>
+                <option value="25">25 MB</option>
+                <option value="50" selected>50 MB (Default)</option>
+                <option value="100">100 MB</option>
+                <option value="250">250 MB</option>
+              </select>
+            </label>
+            <label class="abt-pol-field">
+              <span>Rollover Timeframe</span>
+              <select id="abtPolDays" class="select-sm">
+                <option value="14">14 Days</option>
+                <option value="30">30 Days</option>
+                <option value="60">60 Days</option>
+                <option value="90" selected>90 Days (Default)</option>
+                <option value="180">180 Days</option>
+                <option value="365">365 Days</option>
+              </select>
+            </label>
+            <label class="abt-pol-field">
+              <span>Archive Generations</span>
+              <select id="abtPolRotations" class="select-sm">
+                <option value="7">7 Archives</option>
+                <option value="14" selected>14 Archives</option>
+                <option value="30">30 Archives</option>
+                <option value="90">90 Archives</option>
+              </select>
+            </label>
+            <label class="chk-inline" title="Compress rotated SecurePC logs with gzip (.gz)">
+              <input type="checkbox" id="abtPolCompress" checked /> Gzip Archives
+            </label>
+            <label class="chk-inline" title="Also write verbose .jsonl duplicate files alongside encrypted SQLCipher events.db &amp; .log streams">
+              <input type="checkbox" id="abtPolJsonl" /> JSONL Mirror Files
+            </label>
+          </div>
+          <div class="action-row" style="flex-wrap:wrap;gap:6px">
+            <button type="button" class="btn btn-xs btn-emerald" id="btnSaveLogPolicy">Save Policy</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnRotateLogsNow" title="Run logrotate &amp; prune archives older than the rollover timeframe">↻ Rotate &amp; Prune Now</button>
+          </div>
+        </div>
+
+        <div class="about-softlogs-split">
+          <div class="about-softlogs-list" id="abtSoftLogsList">
+            <div class="muted" style="padding:12px 4px;font-size:11px">Loading SecurePC software log streams…</div>
+          </div>
+
+          <div class="about-softlogs-viewer">
+            <div class="about-softlogs-vhdr">
+              <div class="action-row" style="gap:6px">
+                <span class="cyan mono" id="abtLogViewerTitle" style="font-size:11px;font-weight:700">securepc-app.log</span>
+                <span class="muted" id="abtLogViewerSub" style="font-size:10.5px">Internal App &amp; Daemon Events</span>
+              </div>
+              <div class="action-row" style="gap:5px">
+                <input type="text" id="abtLogFilter" class="input-inline input-xs" style="min-width:140px" placeholder="Filter log lines…" />
+                <button type="button" class="btn btn-xs" id="btnRefreshSoftLogs">Refresh</button>
+              </div>
+            </div>
+            <pre class="about-softlogs-pre" id="abtLogViewerPre">Loading SecurePC internal application log…</pre>
+          </div>
+        </div>
+      </div>
+      </div>
+
+      <!-- SETTINGS SUB-PAGE 2: LLM ENGINE & NON-ROOT LOCAL GGUF SANDBOX -->
+      <div class="subpage-pane" id="ssub-llm" style="overflow:auto">
+        <div class="settings-grid-2">
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="cyan">DEFENSIVE MULTI-AGENT LLM CONNECTION &amp; SCHEDULE</span>
+              <label class="chk-inline" style="font-weight:700;color:var(--emerald)">
+                <input type="checkbox" id="setActivateLlm" /> Activate LLM
+              </label>
+            </div>
+            <p class="muted" style="margin:0">
+              Optional capability. Unless <b>Activate LLM</b> is toggled ON, all LLM dashboard buttons and tabs remain hidden and zero LLM queries occur.
+            </p>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setLlmConnType">Connection Mode</label>
+                <select id="setLlmConnType" class="select-sm">
+                  <option value="LOCAL_URL">Local / LAN LLM (URL + Port / SSH Tunnel)</option>
+                  <option value="EMBEDDED_GGUF">Embedded Local GGUF (llama.cpp Non-Root GPU Sandbox)</option>
+                  <option value="CLOUD_API">Cloud LLM API (ChatGPT / Claude / Gemini / Grok / Mistral)</option>
+                </select>
+              </div>
+              <div class="field-stack">
+                <label for="setLlmAutoMins">Auto-Sweep Interval (Minutes)</label>
+                <input type="number" id="setLlmAutoMins" class="input-inline" value="5" min="1" max="120" />
+              </div>
+            </div>
+
+            <div class="form-row-2" id="boxLlmLocalUrl">
+              <div class="field-stack">
+                <label for="setLlmLocalUrl">Local / Tunneled Endpoint URL &amp; Port</label>
+                <input type="text" id="setLlmLocalUrl" class="input-inline" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434" />
+              </div>
+              <div class="field-stack">
+                <label for="setLlmLocalModel">Model Tag</label>
+                <input type="text" id="setLlmLocalModel" class="input-inline" value="llama3.2:3b" placeholder="llama3.2:3b" />
+              </div>
+            </div>
+
+            <div class="form-row-2" id="boxLlmCloud">
+              <div class="field-stack">
+                <label for="setLlmCloudProv">Cloud Provider</label>
+                <select id="setLlmCloudProv" class="select-sm">
+                  <option value="openai">OpenAI (ChatGPT)</option>
+                  <option value="anthropic">Anthropic (Claude)</option>
+                  <option value="gemini">Google (Gemini)</option>
+                  <option value="grok">xAI (Grok)</option>
+                  <option value="mistral">Mistral AI</option>
+                  <option value="groq">Groq</option>
+                  <option value="openrouter">OpenRouter</option>
+                </select>
+              </div>
+              <div class="field-stack">
+                <label for="setLlmCloudModel">Cloud Model</label>
+                <input type="text" id="setLlmCloudModel" class="input-inline" value="gpt-4o-mini" />
+              </div>
+            </div>
+
+            <div class="field-stack">
+              <label for="setLlmCloudKey">Cloud API Key (CNSA 2.0 PQC Sealed) <span class="sealed-pill hidden" id="pillLlmKeySealed">✓ Sealed</span></label>
+              <input type="password" id="setLlmCloudKey" class="input-inline" placeholder="Optional — only required for Cloud LLM mode" />
+            </div>
+
+            <div class="action-row" style="gap:10px;flex-wrap:wrap">
+              <label class="chk-inline"><input type="checkbox" id="setLlmAutoContain" checked /> Auto-Block Critical Threats (Public Only · LAN Exempted)</label>
+              <button type="button" class="btn btn-sm btn-emerald" id="btnSaveLlmSettings">Save LLM Settings</button>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="emerald">EMBEDDED NON-ROOT LLAMA.CPP GPU SANDBOX &amp; GGUF-RECON</span>
+              <span class="badge b-allowed mono" id="llamaSandboxBadge">Checking…</span>
+            </div>
+            <p class="muted" style="margin:0">
+              Runs strictly outside root (<code>securepc-llm</code> / <code>nobody</code> UID ≠ 0, <code>PR_SET_NO_NEW_PRIVS=1</code>, <code>127.0.0.1</code> air-gap). Pre-scans models with <b>gguf-recon</b> for SSTI &amp; polyglot payloads; zero file-delete or process-spawn capability.
+            </p>
+            <div class="field-stack">
+              <label for="setGgufPath">Local <code>.gguf</code> Model File Path</label>
+              <div class="action-row" style="gap:6px">
+                <input type="text" id="setGgufPath" class="input-inline" style="flex:1" placeholder="/var/lib/securepc/models/model.gguf" />
+                <button type="button" class="btn btn-xs btn-cyan" id="btnBrowseGguf">Browse…</button>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setGgufGpuLayers">GPU Offload Layers (<code>-ngl</code>)</label>
+                <select id="setGgufGpuLayers" class="select-sm">
+                  <option value="99" selected>99 Layers (Full Vulkan/GPU)</option>
+                  <option value="48">48 Layers (Balanced)</option>
+                  <option value="24">24 Layers (Low VRAM)</option>
+                  <option value="0">0 Layers (CPU Only)</option>
+                </select>
+              </div>
+              <div class="field-stack">
+                <label for="setGgufCtx">Context Window</label>
+                <select id="setGgufCtx" class="select-sm">
+                  <option value="4096">4,096 Tokens</option>
+                  <option value="8192" selected>8,192 Tokens</option>
+                  <option value="16384">16,384 Tokens</option>
+                </select>
+              </div>
+            </div>
+            <div class="action-row" style="gap:7px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-cyan" id="btnAutoInstallLlama">⬇ Auto-Install llama.cpp (GPU)</button>
+              <button type="button" class="btn btn-sm btn-amber" id="btnScanGguf">🛡 Scan GGUF (gguf-recon)</button>
+              <button type="button" class="btn btn-sm" id="btnCdrCleanGguf">✨ Lossless CDR Clean Copy</button>
+              <button type="button" class="btn btn-sm btn-emerald" id="btnStartEmbeddedLlama">▶ Load in Sandbox</button>
+              <button type="button" class="btn btn-sm btn-crimson" id="btnStopEmbeddedLlama">■ Unload</button>
+            </div>
+            <div class="setup-guide-box mono" id="ggufScanResultBox">
+              gguf-recon Ready — verifies GGUF v2/v3 tensor bounds, Jinja2 chat_template AST &amp; trailing EOF polyglots prior to loading.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SETTINGS SUB-PAGE 3: EMERGENCY ALERTS, DISCORD BOT & HOLISTIC OS LOGS -->
+      <div class="subpage-pane" id="ssub-comms" style="overflow:auto">
+        <div class="settings-grid-2">
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="emerald">1. ENCRYPTED GMAIL / SMTP ALERTS (MANDATORY TLS 587 / 465)</span>
+              <label class="chk-inline"><input type="checkbox" id="setCommsEmailOn" /> Enable Email</label>
+            </div>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setSmtpHost">SMTP Server</label>
+                <input type="text" id="setSmtpHost" class="input-inline" value="smtp.gmail.com" />
+              </div>
+              <div class="field-stack">
+                <label for="setSmtpPort">Encrypted TLS Port</label>
+                <select id="setSmtpPort" class="select-sm">
+                  <option value="587" selected>587 (STARTTLS Mandatory)</option>
+                  <option value="465">465 (Implicit TLS)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setSmtpSender">Sender Gmail / Address</label>
+                <input type="email" id="setSmtpSender" class="input-inline" placeholder="alerts@example.com" />
+              </div>
+              <div class="field-stack">
+                <label for="setSmtpRecips">Alert Recipient(s)</label>
+                <input type="text" id="setSmtpRecips" class="input-inline" placeholder="operator@example.com" />
+              </div>
+            </div>
+            <div class="field-stack">
+              <label for="setSmtpAppToken">Google 16-Char App Token ID (PQC Sealed) <span class="sealed-pill hidden" id="pillSmtpSealed">✓ Sealed</span></label>
+              <input type="password" id="setSmtpAppToken" class="input-inline" placeholder="16-character Google App Password" />
+            </div>
+            <div class="action-row" style="gap:8px">
+              <button type="button" class="btn btn-xs btn-cyan" id="btnTestCommsEmail">✉ Test Encrypted Email</button>
+              <span class="muted mono" id="lblEmailStatus">IDLE</span>
+            </div>
+            <div class="setup-guide-box">
+              <b>Google App Token ID Setup (2FA / Google Authenticator Accounts):</b><br/>
+              1. Ensure 2-Step Verification (Google Authenticator / Security Key) is active at <code>https://myaccount.google.com/security</code>.<br/>
+              2. Open <code>https://myaccount.google.com/apppasswords</code>, create a token named <code>SecurePC</code>, and paste the 16-character App Token above (spaces are stripped automatically &amp; sealed with PQC).
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="crimson">2. PUBLIC-PORT TRIPWIRE (20,21,22,23,3389,666) &amp; SMS / VOICE CALL</span>
+              <label class="chk-inline"><input type="checkbox" id="setTripwireOn" checked /> Tripwire Active</label>
+            </div>
+            <p class="muted" style="margin:0">
+              Immediately blocks outbound connections on ports <code>20, 21, 22, 23, 3389, 666</code> to <b>Public Internet IPs &amp; domains</b> and dispatches emergency alerts. <b>Private LAN subnets (RFC1918 / ULA) are exempted &amp; logged-only.</b>
+            </p>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setTelSid">Twilio / Gateway Account SID</label>
+                <input type="text" id="setTelSid" class="input-inline" placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" />
+              </div>
+              <div class="field-stack">
+                <label for="setTelToken">Gateway Auth Token <span class="sealed-pill hidden" id="pillTelSealed">✓ Sealed</span></label>
+                <input type="password" id="setTelToken" class="input-inline" placeholder="Auth Token" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setGvCallerId">Verified Google Voice / Caller ID</label>
+                <input type="text" id="setGvCallerId" class="input-inline" placeholder="+12025550199" />
+              </div>
+              <div class="field-stack">
+                <label for="setPresetSms">Preset SMS Number(s)</label>
+                <input type="text" id="setPresetSms" class="input-inline" placeholder="+12025550144" />
+              </div>
+            </div>
+            <div class="field-stack">
+              <label for="setPresetCalls">Automated Emergency Voice Call Preset List</label>
+              <input type="text" id="setPresetCalls" class="input-inline" placeholder="+12025550144, +12025550175" />
+            </div>
+            <div class="action-row" style="gap:8px;flex-wrap:wrap">
+              <label class="chk-inline"><input type="checkbox" id="setSmsVoiceOn" /> Enable SMS / Voice</label>
+              <label class="chk-inline"><input type="checkbox" id="setAutoVoiceCall" checked /> Automated Voice Call</label>
+              <button type="button" class="btn btn-xs btn-amber" id="btnTestCommsSms">📞 Test SMS / Automated Call</button>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="cyan">3. PRIVATE DISCORD CHANNEL BOT BRIDGE (CHAT, PNG MAPS &amp; REPORTS)</span>
+              <span class="badge b-muted mono" id="pillDiscordState">DISABLED</span>
+            </div>
+            <div class="field-stack">
+              <label for="setDiscordToken">Discord Bot Token (PQC Sealed) <span class="sealed-pill hidden" id="pillDiscordSealed">✓ Sealed</span></label>
+              <input type="password" id="setDiscordToken" class="input-inline" placeholder="Bot Token from Discord Developer Portal → Bot → Reset Token" />
+            </div>
+            <div class="form-row-2">
+              <div class="field-stack">
+                <label for="setDiscordChanId">Private Channel ID (17–20 Digits)</label>
+                <input type="text" id="setDiscordChanId" class="input-inline" placeholder="1200000000000000000" />
+              </div>
+              <div class="field-stack">
+                <label for="setDiscordUsers">Allowed Discord User ID(s)</label>
+                <input type="text" id="setDiscordUsers" class="input-inline" placeholder="900000000000000001" />
+              </div>
+            </div>
+            <div class="action-row" style="gap:8px;flex-wrap:wrap">
+              <label class="chk-inline"><input type="checkbox" id="setDiscordOn" /> Enable Discord Bridge</label>
+              <label class="chk-inline"><input type="checkbox" id="setDiscordFwdAlerts" checked /> Forward Tripwire Alerts</label>
+              <button type="button" class="btn btn-xs btn-cyan" id="btnTestDiscord">💬 Test Discord Channel</button>
+              <button type="button" class="btn btn-sm btn-emerald" id="btnSaveCommsAll">Save Alerts &amp; Discord</button>
+            </div>
+            <div class="setup-guide-box">
+              <b>Private Discord Bot Setup Guide (Sanitized):</b><br/>
+              1. Create an app at <code>https://discord.com/developers/applications</code> → <b>Bot</b> → enable <b>Message Content Intent</b> &amp; copy the <b>Bot Token</b> into the first field above.<br/>
+              2. Invite using your numeric <b>Application ID</b> (never put the Bot Token in <code>client_id</code>!):<br/>
+              <code>https://discord.com/oauth2/authorize?client_id=&lt;YOUR_NUMERIC_APP_ID&gt;&amp;scope=bot&amp;permissions=117760</code> (View Channels + Send Messages + Attach Files + Read History).<br/>
+              3. In Discord <b>Settings → Advanced → Developer Mode ON</b>, right-click your private channel → <b>Copy Channel ID</b>, and right-click your avatar → <b>Copy User ID</b>. Offline keywords: <code>status</code>, <code>connections</code>, <code>blocks</code>, <code>dashboard</code>, <code>worldmap</code>, <code>report</code>.
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="subcard-hdr">
+              <span class="emerald">4. HOLISTIC LINUX OS EVENT PQC DB (AES-256-GCM) &amp; REPORTS</span>
+              <span class="sealed-pill" id="pillTelCipher">AES-256-GCM · mlock</span>
+            </div>
+            <p class="muted" style="margin:0">
+              Ingests <code>systemd-journald</code>, <code>auth.log</code>/<code>secure</code>, <code>auditd</code>, <code>nftables</code>/<code>ufw</code>, <code>sshd</code>, <code>sudo</code>/<code>polkit</code>, and <code>AppArmor</code>/<code>SELinux</code> into hash-chained <code>AES-256-GCM</code> + <code>ML-DSA-87</code> segments.
+            </p>
+            <div class="setup-guide-box mono" id="osTelemetrySummaryBox">
+              Sealed Records: 0 · Segments: 0 · Chain: SHA-512 + Dual-PQC
+            </div>
+            <div class="action-row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-cyan" id="btnIngestOsLogsNow">↻ Ingest Linux OS Logs Now</button>
+              <button type="button" class="btn btn-sm btn-emerald" id="btnSettingsExportReport">📄 Export Multi-Map Report (.docx/.html)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 10: ABOUT, POST-QUANTUM ARCHITECTURE, TELEMETRY & GITHUB UPDATER (SECUREPC_ABOUT_REDESIGN_PATCH_V6) -->
+    <section class="tab-pane about-pane-scroll about-v6" id="pane-about">
+      <!-- 1. HERO IDENTITY + STOIC POST-QUANTUM STATEMENT ABOVE ACTION LINKS -->
+      <div class="about-hero-card about-hero-v6">
+        <a class="about-banner-frame" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer" title="SecurePC — CROW Innovations (https://github.com/CROWInnovations/SecurePC)">
+          <img src="/banner.jpg" alt="SecurePC by CROW Innovations" class="about-banner-img" />
+        </a>
+        <div class="about-hero-content">
+          <div class="about-pill-row">
+            <span class="about-pill pill-cyan" id="aboutOsPill">LINUX · DETECTING HOST OS…</span>
+            <span class="about-pill pill-emerald" id="aboutFwPill">KERNEL NFTABLES + NFQUEUE</span>
+            <span class="about-pill pill-emerald">POST-QUANTUM CRYPTO</span>
+            <span class="about-pill pill-emerald">100% LOCAL OFFLINE</span>
+          </div>
+          <div class="about-brand-line">
+            <img class="shield-svg shield-img shield-img-lg" src="data:image/png;base64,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" width="32" height="32" alt="SecurePC Shield" />
+            <span class="about-title-main">Linux<b class="emerald">SecurePC</b></span>
+            <span class="badge b-allowed" id="aboutInstalledVer">v3.0.1</span>
+            <span class="muted mono" style="font-size:11px">by CROW Innovations</span>
+          </div>
+          <div class="about-subtitle emerald">Autonomous Kernel Firewall, Process Forensics, Self-Healing Hardening &amp; Post-Quantum Audit Suite</div>
+          <p class="about-desc">
+            Developed by <b>CROW Innovations</b>, SecurePC is a standalone, zero-cloud Linux defense engine providing FVEY-aware perimeter enforcement, deep packet inspection, live process forensics, privilege-escalation auditing, and self-healing system hardening.
+          </p>
+
+          <div class="about-stoic-pqc">
+            <div class="about-stoic-hdr">
+              <span class="emerald">POST-QUANTUM CRYPTOGRAPHY — BUILT FOR WHAT COMES NEXT</span>
+              <span class="badge b-allowed" id="aboutPqcBadge">CNSA-2.0-FULL-DUAL</span>
+            </div>
+            <p class="about-stoic-text">
+              Standard encryption was built for yesterday's computers. Adversaries already capture encrypted data today, waiting for quantum machines strong enough to crack it open. SecurePC stands ahead of that curve—sealing your security logs, keys, and system backups with next-generation <b>Post-Quantum Cryptography</b>. It is the future of encryption, and SecurePC puts your system on the leading edge so your records remain tamper-proof today and unbreakable tomorrow.
+            </p>
+          </div>
+
+          <div class="action-row" style="flex-wrap:wrap;gap:8px;margin-top:4px">
+            <a class="btn btn-sm btn-emerald" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">SecurePC GitHub ↗</a>
+            <a class="btn btn-sm" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations ↗</a>
+            <button class="btn btn-sm btn-cyan" id="btnOpenCliHelp">? CLI Help &amp; Commands</button>
+            <button class="btn btn-sm btn-cyan" id="btnHeroUpdate">↻ Update from GitHub</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. STREAMLINED INSTALLATION, DATABASE & RELEASE TELEMETRY LEDGER (NO BULKY BOXES) -->
+      <div class="about-section-v6">
+        <div class="about-sec-bar">
+          <span class="about-sec-title">INSTALLATION, STORAGE &amp; RELEASE TELEMETRY</span>
+          <button class="btn btn-xs" id="btnRefreshAboutMeta" title="Refresh live database &amp; disk metrics">↻ Refresh Telemetry</button>
+        </div>
+
+        <div class="about-telemetry-ribbon">
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">SQLCIPHER DATABASE</span>
+            <strong class="abt-stat-val emerald" id="abtDbSize">—</strong>
+            <span class="abt-stat-sub mono" id="abtDbSub">Encrypted events.db + WAL</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">FORENSIC LOG ARCHIVE</span>
+            <strong class="abt-stat-val cyan" id="abtLogSize">—</strong>
+            <span class="abt-stat-sub mono" id="abtLogSub">/var/log/securepc</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">INITIAL INSTALL DATE</span>
+            <strong class="abt-stat-val" id="abtInstallDate">—</strong>
+            <span class="abt-stat-sub mono" id="abtInstallSub">/usr/local/lib/securepc</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">LAST SYSTEM UPDATE</span>
+            <strong class="abt-stat-val" id="abtUpdateDate">—</strong>
+            <span class="abt-stat-sub mono" id="abtUpdateSub">Core &amp; patch timestamp</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">OPERATING SYSTEM &amp; KERNEL</span>
+            <strong class="abt-stat-val emerald" id="abtHostUptime">—</strong>
+            <span class="abt-stat-sub mono" id="abtHostSub">nftables · NFQUEUE</span>
+          </div>
+          <div class="abt-stat">
+            <span class="abt-stat-lbl">ACTIVE POLICY &amp; VAULT</span>
+            <strong class="abt-stat-val amber" id="abtPolicySummary">—</strong>
+            <span class="abt-stat-sub mono" id="abtPolicySub">ML-DSA-87 signed chain</span>
+          </div>
+        </div>
+
+        <div class="about-release-strip">
+          <div class="about-release-info">
+            <span class="badge b-muted" id="updStatusBadge">NOT CHECKED</span>
+            <span class="mono">Installed: <b class="emerald" id="updLocalVer">v3.0.1</b></span>
+            <span class="muted">·</span>
+            <span class="mono">GitHub: <b id="updRemoteVer">—</b> <span class="muted" id="updSource"></span></span>
+            <span class="muted">·</span>
+            <span id="updComparison" class="muted">Query <code>CROWInnovations/SecurePC</code> over TLS 1.2+ (preserves policies, PQC keys &amp; logs).</span>
+            <span class="muted mono" id="updCheckedAt"></span>
+          </div>
+          <div class="action-row" style="flex-wrap:wrap;gap:6px">
+            <button class="btn btn-xs btn-cyan" id="btnCheckUpdates">Check GitHub</button>
+            <button class="btn btn-xs btn-emerald" id="btnInstallUpdate" disabled>Install Release</button>
+            <button class="btn btn-xs btn-orange" id="btnForceUpdate">Reinstall</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. FOCUSED DEFENSE ARCHITECTURE BREAKDOWN (KEEPS ALL 6 ICONS · ZERO BOXY BLOAT) -->
+      <div class="about-section-v6">
+        <div class="about-sec-bar">
+          <span class="about-sec-title">CORE DEFENSE ARCHITECTURE</span>
+          <span class="muted mono" style="font-size:10.5px">6 Integrated Subsystems · Zero Cloud Dependency</span>
+        </div>
+
+        <div class="about-arch-matrix">
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">🛡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Kernel nftables Perimeter</b> <span class="muted mono">239 Countries · FVEY Policy</span></div>
+              <div class="about-arch-desc">Enforces default-drop public inbound, regional GeoIP filtering, Public SSH lockouts, and anti-QUIC / DoH bypass controls directly in kernel space.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-cyan">⚡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Verdict-First NFQUEUE &amp; TLS</b> <span class="muted mono">Wire-Speed Packet &amp; X.509 DPI</span></div>
+              <div class="about-arch-desc">Inspects DNS, TLS SNI, HTTP, and split-packet SSH headers in microseconds alongside live OpenSSL certificate verification.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">⬡</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Process Lineage Forensics</b> <span class="muted mono">ELF SHA-256 · Live Flow Graph</span></div>
+              <div class="about-arch-desc">Traces every socket back to its exact PID, parent chain, binary hash, OS package status, and interactive process flow graph.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-cyan">◈</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>Self-Aware Hardening &amp; Twin</b> <span class="muted mono">43 Controls · Auto Self-Heal</span></div>
+              <div class="about-arch-desc">Continuously audits and heals drifted kernel/OS controls while guarding active Docker, VPN, desktop, and GPU workloads.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-amber">⌕</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>PrivEsc &amp; SUID Auditor</b> <span class="muted mono">Capabilities · Sudoers · GTFOBins</span></div>
+              <div class="about-arch-desc">Scans SUID/SGID binaries, elevated Linux capabilities, root-owned userspace tools, and high-risk sudoers rules on demand.</div>
+            </div>
+          </div>
+
+          <div class="about-arch-item">
+            <div class="pillar-icon pill-emerald">🔒</div>
+            <div class="about-arch-body">
+              <div class="about-arch-hdr"><b>CNSA 2.0 Vault &amp; Polkit Guard</b> <span class="muted mono">ML-KEM-1024 · ML-DSA-87</span></div>
+              <div class="about-arch-desc">Protects database keys and audit checkpoints with dual Post-Quantum signatures, Polkit privilege separation, and strict CSRF guards.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. SLIM EXECUTIVE SIGNATURE & LICENSE LINE -->
+      <div class="about-slim-footer">
+        <span>100% Local Offline Engine (zero telemetry) &nbsp;·&nbsp; Fail-Safe NFQUEUE &nbsp;·&nbsp; Dual-PQC Signed Rollbacks</span>
+        <span class="mono">Copyright © 2026 <a class="cyan" href="https://CROWinnovations.com" target="_blank" rel="noreferrer">CROW Innovations</a> &nbsp;·&nbsp; GPL-3.0 &nbsp;·&nbsp; <a class="cyan" href="https://github.com/CROWInnovations/SecurePC" target="_blank" rel="noreferrer">GitHub</a></span>
+      </div>
+    </section>
+  </main>
+
+  <!-- BOTTOM STATUS FOOTER (FW STATUS & DATA TRANSFER SPEEDS LEFT OF CNSA 2.0 INFO) -->
+  <footer class="statusbar">
+    <span id="footLeft">Enforcing (nftables) · Fail-Safe NFQUEUE Bypass Active · Public-Port Tripwire Armed</span>
+    <div class="statusbar-right-group">
+      <span class="foot-pill emerald" id="chipFw" title="Kernel Firewall Mode &amp; Status">FW · ENFORCING</span>
+      <span class="foot-pill cyan" id="chipRates" title="Live Network Throughput">↓ 0 B/s ↑ 0 B/s</span>
+      <span class="emerald mono" id="footRight">CNSA 2.0 Dual-PQC · SQLCipher AES-256 · ML-KEM-1024 · ML-DSA-87 · 241 CC</span>
+    </div>
+  </footer>
+
+  <!-- GLOBAL RIGHT-CLICK FORENSIC CONTEXT MENU -->
+  <div class="spc-ctx-menu hidden" id="spcContextMenu" role="menu"></div>
+
+  <!-- LOCAL FOLDER STRUCTURE PICKER MODAL (FOR PNG SCREENSHOT AUTO-SAVE & GGUF SELECTION) -->
+  <div class="modal-backdrop hidden" id="folderPickerBackdrop">
+    <div class="modal">
+      <div class="modal-hdr">
+        <span id="folderPickerTitle">Select Local Folder to Save PNG Screenshot</span>
+        <button type="button" class="btn btn-sm" id="folderPickerClose">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <div class="action-row" style="gap:6px">
+          <button type="button" class="btn btn-xs" id="btnFolderUp">⬆ Up</button>
+          <input type="text" id="folderPickerPathInput" class="input-inline mono" style="flex:1" />
+          <button type="button" class="btn btn-xs btn-cyan" id="btnFolderGo">Open</button>
+        </div>
+        <div class="folder-browser-list" id="folderBrowserList"></div>
+        <div class="field-stack" id="folderFileNameWrap">
+          <label for="folderFileNameInput">PNG File Name</label>
+          <input type="text" id="folderFileNameInput" class="input-inline mono" value="SecurePC-Forensic-Map.png" />
+        </div>
+        <div class="action-row" style="justify-content:flex-end;gap:8px">
+          <button type="button" class="btn btn-sm" id="btnFolderCancel">Cancel</button>
+          <button type="button" class="btn btn-sm btn-emerald" id="btnFolderConfirm">Save PNG Here</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL FOR CERT / VIRUSTOTAL / NODE INSPECTOR -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal">
+      <div class="modal-hdr">
+        <span id="modalTitle">Inspector</span>
+        <button class="btn btn-sm" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>CROW Innovations</vendor>
+  <vendor_url>https://crowinnovations.com</vendor_url>
+
+  <action id="com.crowinnovations.securepc.admin">
+    <description>Manage SecurePC Firewall, Process Response &amp; PQC Vault</description>
+    <message>Authentication is required to modify SecurePC firewall rules, process state, or PQC cryptographic vault.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/securepc/bin/securepc-admin-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

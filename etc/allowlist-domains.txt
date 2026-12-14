@@ -1,0 +1,6 @@
+# ==============================================================================
+# SecurePC — Explicit Domain Allowlist (NFQUEUE DNS QNAME / TLS SNI / HTTP Host)
+# Location: /etc/securepc/allowlist-domains.txt
+# One root domain or FQDN per line (comments after '#' store optional metadata).
+# Managed via Web Console 'Whitelist' tab or `sudo securepc allow <domain>`.
+# ==============================================================================
